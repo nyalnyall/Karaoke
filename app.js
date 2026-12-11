@@ -60,6 +60,30 @@
     activeVoiceNodes: [],
     activeOscillators: [],
 
+    // Recording
+    recorder: null,
+    recorderChunks: [],
+    recorderDest: null,
+
+    // Reverb
+    reverbNode: null,
+    reverbWetGain: null,
+    reverbLevel: 0,
+
+    // Noise Gate
+    noiseGateEnabled: false,
+    noiseGateThreshold: -45,
+    noiseGateGain: null,
+    noiseGateOpen: false,
+
+    // EQ
+    eqLow: 0,
+    eqMid: 0,
+    eqHigh: 0,
+    eqLowNode: null,
+    eqMidNode: null,
+    eqHighNode: null,
+
     // Pitch Detection & Canvas
     pitchRafId: null,
     pitchBuffer: null,
@@ -140,6 +164,17 @@
     gasTestResult: document.getElementById('gasTestResult'),
 
     toastContainer: document.getElementById('toastContainer'),
+
+    recToggleBtn: document.getElementById('recToggleBtn'),
+    reverbSlider: document.getElementById('reverbSlider'),
+    reverbValue: document.getElementById('reverbValue'),
+    noiseGateToggle: document.getElementById('noiseGateToggle'),
+    eqLowSlider: document.getElementById('eqLowSlider'),
+    eqLowValue: document.getElementById('eqLowValue'),
+    eqMidSlider: document.getElementById('eqMidSlider'),
+    eqMidValue: document.getElementById('eqMidValue'),
+    eqHighSlider: document.getElementById('eqHighSlider'),
+    eqHighValue: document.getElementById('eqHighValue'),
   };
 
   /* =========================================================================
@@ -577,6 +612,11 @@
       const voiceOut = ctx.createGain();
       source.connect(voiceIn);
 
+      // Noise gate gain (inserted between voiceIn and voice preset chain)
+      const noiseGate = ctx.createGain();
+      noiseGate.gain.value = 1.0;
+      voiceIn.connect(noiseGate);
+
       // Echo stage (Dry + Feedback Delay with Warm Lowpass)
       const echoDry = ctx.createGain();
       echoDry.gain.value = 1.0;
@@ -591,13 +631,41 @@
       const echoFeedback = ctx.createGain();
       const echoWet = ctx.createGain();
 
-      // Master vocal gain & zero-latency soft limiter (replaces lookahead DynamicsCompressorNode)
+      // Reverb (ConvolverNode with synthesized impulse response)
+      const reverbConv = ctx.createConvolver();
+      reverbConv.buffer = createReverbImpulse(ctx, 2.5, 2.0);
+      const reverbWet = ctx.createGain();
+      reverbWet.gain.value = 0.0;
+
+      // Master vocal gain
       const micMaster = ctx.createGain();
+
+      // EQ nodes (3-band): micMaster → eqLow → eqMid → eqHigh → limiter
+      const eqLowNode = ctx.createBiquadFilter();
+      eqLowNode.type = 'lowshelf';
+      eqLowNode.frequency.value = 150;
+      eqLowNode.gain.value = state.eqLow;
+
+      const eqMidNode = ctx.createBiquadFilter();
+      eqMidNode.type = 'peaking';
+      eqMidNode.frequency.value = 1000;
+      eqMidNode.Q.value = 1.2;
+      eqMidNode.gain.value = state.eqMid;
+
+      const eqHighNode = ctx.createBiquadFilter();
+      eqHighNode.type = 'highshelf';
+      eqHighNode.frequency.value = 5000;
+      eqHighNode.gain.value = state.eqHigh;
+
+      // Zero-latency soft limiter
       const limiter = ctx.createWaveShaper();
       limiter.curve = createZeroLatencyLimiterCurve();
       limiter.oversample = 'none';
 
-      // Wire echo & master chain
+      // Recorder destination (captures limiter output)
+      const recDest = ctx.createMediaStreamDestination();
+
+      // Wire echo & reverb into master
       voiceOut.connect(echoDry);
       echoDry.connect(micMaster);
 
@@ -609,7 +677,16 @@
       echoFilter.connect(echoFeedback);
       echoFeedback.connect(delayNode);
 
-      micMaster.connect(limiter);
+      voiceOut.connect(reverbConv);
+      reverbConv.connect(reverbWet);
+      reverbWet.connect(micMaster);
+
+      // Wire master → EQ chain → limiter → outputs
+      micMaster.connect(eqLowNode);
+      eqLowNode.connect(eqMidNode);
+      eqMidNode.connect(eqHighNode);
+      eqHighNode.connect(limiter);
+      limiter.connect(recDest);
       limiter.connect(ctx.destination);
 
       // Store audio graph references
@@ -618,14 +695,21 @@
       state.micSource = source;
       state.dryAnalyser = analyser;
       state.voiceInputGain = voiceIn;
+      state.noiseGateGain = noiseGate;
       state.voiceOutGain = voiceOut;
       state.echoDryGain = echoDry;
       state.delayNode = delayNode;
       state.echoFilter = echoFilter;
       state.echoFeedbackGain = echoFeedback;
       state.echoWetGain = echoWet;
+      state.reverbNode = reverbConv;
+      state.reverbWetGain = reverbWet;
       state.micMasterGain = micMaster;
+      state.eqLowNode = eqLowNode;
+      state.eqMidNode = eqMidNode;
+      state.eqHighNode = eqHighNode;
       state.safetyLimiter = limiter;
+      state.recorderDest = recDest;
       state.pitchBuffer = new Float32Array(analyser.fftSize);
       state.corrBuffer = new Float32Array(analyser.fftSize);
       state.micActive = true;
@@ -673,14 +757,30 @@
     state.micSource = null;
     state.dryAnalyser = null;
     state.voiceInputGain = null;
+    state.noiseGateGain = null;
     state.voiceOutGain = null;
     state.echoDryGain = null;
     state.echoWetGain = null;
     state.delayNode = null;
     state.echoFilter = null;
     state.echoFeedbackGain = null;
+    state.reverbNode = null;
+    state.reverbWetGain = null;
     state.micMasterGain = null;
+    state.eqLowNode = null;
+    state.eqMidNode = null;
+    state.eqHighNode = null;
     state.safetyLimiter = null;
+    state.recorderDest = null;
+    state.noiseGateOpen = false;
+
+    // Stop recording if active
+    if (state.recorder && state.recorder.state !== 'inactive') {
+      state.recorder.stop();
+    }
+    state.recorder = null;
+    state.recorderChunks = [];
+
     state.pitchBuffer = null;
     state.corrBuffer = null;
     state.micActive = false;
@@ -735,14 +835,17 @@
     }
 
     const ctx = state.audioCtx;
-    const input = state.voiceInputGain;
+    const input = state.noiseGateGain;
     const output = state.voiceOutGain;
 
     clearActiveVoiceNodes();
 
-    // Re-connect source → voiceInputGain after clearActiveVoiceNodes() severed it
+    // Re-connect source → voiceInputGain → noiseGateGain after clearActiveVoiceNodes() severed them
     if (state.micSource && state.voiceInputGain) {
       state.micSource.connect(state.voiceInputGain);
+    }
+    if (state.voiceInputGain && state.noiseGateGain) {
+      state.voiceInputGain.connect(state.noiseGateGain);
     }
 
     if (preset === 'radio') {
@@ -898,6 +1001,100 @@
     }
   }
 
+  /* =========================================================================
+   * New Audio Functions: Reverb Impulse, Reverb Level, EQ, Recording
+   * ========================================================================= */
+  function createReverbImpulse(ctx, duration, decay) {
+    const sr = ctx.sampleRate;
+    const len = Math.floor(sr * duration);
+    const impulse = ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+      }
+    }
+    return impulse;
+  }
+
+  function applyReverbLevel(percent) {
+    const p = Math.max(0, Math.min(100, Number(percent) || 0));
+    state.reverbLevel = p;
+    dom.reverbSlider.value = String(p);
+    dom.reverbValue.textContent = `${p}%`;
+    saveMixerPrefs();
+    if (state.audioCtx && state.reverbWetGain) {
+      state.reverbWetGain.gain.setTargetAtTime(p / 100 * 0.75, state.audioCtx.currentTime, 0.02);
+    }
+  }
+
+  function applyEQ(band, db) {
+    const val = Math.max(-12, Math.min(12, Number(db) || 0));
+    const sign = val >= 0 ? '+' : '';
+    if (band === 'low') {
+      state.eqLow = val;
+      dom.eqLowSlider.value = String(val);
+      dom.eqLowValue.textContent = `${sign}${val}dB`;
+      if (state.eqLowNode) state.eqLowNode.gain.value = val;
+    } else if (band === 'mid') {
+      state.eqMid = val;
+      dom.eqMidSlider.value = String(val);
+      dom.eqMidValue.textContent = `${sign}${val}dB`;
+      if (state.eqMidNode) state.eqMidNode.gain.value = val;
+    } else if (band === 'high') {
+      state.eqHigh = val;
+      dom.eqHighSlider.value = String(val);
+      dom.eqHighValue.textContent = `${sign}${val}dB`;
+      if (state.eqHighNode) state.eqHighNode.gain.value = val;
+    }
+    saveMixerPrefs();
+  }
+
+  function startRecording() {
+    if (!state.micActive || !state.recorderDest) {
+      showToast('マイクをONにしてから録音してください。', 'error');
+      return;
+    }
+    state.recorderChunks = [];
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : 'audio/webm';
+    try {
+      state.recorder = new MediaRecorder(state.recorderDest.stream, { mimeType });
+    } catch {
+      state.recorder = new MediaRecorder(state.recorderDest.stream);
+    }
+    state.recorder.addEventListener('dataavailable', (e) => {
+      if (e.data && e.data.size > 0) state.recorderChunks.push(e.data);
+    });
+    state.recorder.addEventListener('stop', () => {
+      const blob = new Blob(state.recorderChunks, { type: 'audio/webm' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      a.href = url;
+      a.download = `karaoke_${stamp}.webm`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      state.recorderChunks = [];
+      dom.recToggleBtn.className = 'btn btn-rec-idle';
+      dom.recToggleBtn.textContent = '⏺ 録音';
+      showToast('録音を保存しました。', 'success');
+    });
+    state.recorder.start();
+    dom.recToggleBtn.className = 'btn btn-rec-active';
+    dom.recToggleBtn.textContent = '⏹ 録音停止';
+    showToast('録音を開始しました。', 'info');
+  }
+
+  function stopRecording() {
+    if (state.recorder && state.recorder.state !== 'inactive') {
+      state.recorder.stop();
+    }
+  }
+
   function applyBgmVolume(percent) {
     const p = Math.max(0, Math.min(100, Number(percent) || 0));
     state.bgmVolume = p;
@@ -920,6 +1117,12 @@
     dom.micStatusBadge.textContent = isOn ? 'マイク ON' : 'マイク OFF';
 
     dom.pitchOverlay.classList.toggle('hidden', isOn);
+
+    dom.recToggleBtn.disabled = !isOn;
+    if (!isOn) {
+      dom.recToggleBtn.className = 'btn btn-rec-idle';
+      dom.recToggleBtn.textContent = '⏺ 録音';
+    }
   }
 
   /* =========================================================================
@@ -1050,6 +1253,21 @@
 
       state.dryAnalyser.getFloatTimeDomainData(state.pitchBuffer);
       const { freq, rms } = autoCorrelate(state.pitchBuffer, state.audioCtx.sampleRate);
+
+      // Noise gate
+      if (state.noiseGateEnabled && state.noiseGateGain && state.audioCtx) {
+        const dbfs = rms > 0 ? 20 * Math.log10(rms) : -Infinity;
+        const shouldOpen = dbfs >= state.noiseGateThreshold;
+        if (shouldOpen !== state.noiseGateOpen) {
+          state.noiseGateOpen = shouldOpen;
+          const now = state.audioCtx.currentTime;
+          state.noiseGateGain.gain.setTargetAtTime(
+            shouldOpen ? 1.0 : 0.0,
+            now,
+            shouldOpen ? 0.005 : 0.08
+          );
+        }
+      }
 
       // Update level meter (scaled visually)
       const levelPct = Math.min(100, Math.round(rms * 420));
@@ -1548,13 +1766,18 @@
    * ========================================================================= */
   function saveMixerPrefs() {
     saveJson(STORAGE_KEYS.MIXER, {
-      prefsVersion: 2,
+      prefsVersion: 3,
       bgmVolume: state.bgmVolume,
       micVolume: state.micVolume,
       echoLevel: state.echoLevel,
+      reverbLevel: state.reverbLevel,
       voicePreset: state.voicePreset,
       lowLatencyMode: state.lowLatencyMode,
       monitorEnabled: state.monitorEnabled,
+      noiseGateEnabled: state.noiseGateEnabled,
+      eqLow: state.eqLow,
+      eqMid: state.eqMid,
+      eqHigh: state.eqHigh,
     });
   }
 
@@ -1563,6 +1786,7 @@
     if (!prefs) {
       dom.lowLatencyToggle.checked = state.lowLatencyMode;
       dom.monitorToggle.checked = state.monitorEnabled;
+      dom.noiseGateToggle.checked = state.noiseGateEnabled;
       return;
     }
     if (prefs.prefsVersion >= 2 && typeof prefs.lowLatencyMode === 'boolean') {
@@ -1576,10 +1800,18 @@
       state.monitorEnabled = prefs.monitorEnabled;
       dom.monitorToggle.checked = prefs.monitorEnabled;
     }
+    if (typeof prefs.noiseGateEnabled === 'boolean') {
+      state.noiseGateEnabled = prefs.noiseGateEnabled;
+      dom.noiseGateToggle.checked = prefs.noiseGateEnabled;
+    }
     if (typeof prefs.bgmVolume === 'number') applyBgmVolume(prefs.bgmVolume);
     if (typeof prefs.micVolume === 'number') applyMicVolume(prefs.micVolume);
     if (typeof prefs.echoLevel === 'number') applyEchoLevel(prefs.echoLevel);
+    if (typeof prefs.reverbLevel === 'number') applyReverbLevel(prefs.reverbLevel);
     if (typeof prefs.voicePreset === 'string') applyVoicePreset(prefs.voicePreset);
+    if (typeof prefs.eqLow === 'number') applyEQ('low', prefs.eqLow);
+    if (typeof prefs.eqMid === 'number') applyEQ('mid', prefs.eqMid);
+    if (typeof prefs.eqHigh === 'number') applyEQ('high', prefs.eqHigh);
   }
 
   function openSettingsModal() {
@@ -1725,6 +1957,33 @@
 
     dom.echoSlider.addEventListener('input', (e) => {
       applyEchoLevel(e.target.value);
+    });
+
+    dom.reverbSlider.addEventListener('input', (e) => {
+      applyReverbLevel(e.target.value);
+    });
+
+    // Noise gate toggle
+    dom.noiseGateToggle.addEventListener('change', (e) => {
+      state.noiseGateEnabled = e.target.checked;
+      if (!state.noiseGateEnabled && state.noiseGateGain && state.audioCtx) {
+        state.noiseGateGain.gain.setTargetAtTime(1.0, state.audioCtx.currentTime, 0.005);
+        state.noiseGateOpen = false;
+      }
+    });
+
+    // EQ sliders
+    dom.eqLowSlider.addEventListener('input', (e) => applyEQ('low', e.target.value));
+    dom.eqMidSlider.addEventListener('input', (e) => applyEQ('mid', e.target.value));
+    dom.eqHighSlider.addEventListener('input', (e) => applyEQ('high', e.target.value));
+
+    // Recording button
+    dom.recToggleBtn.addEventListener('click', () => {
+      if (!state.recorder || state.recorder.state === 'inactive') {
+        startRecording();
+      } else {
+        stopRecording();
+      }
     });
 
     dom.voicePresetGroup.addEventListener('click', (e) => {

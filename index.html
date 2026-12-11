@@ -125,6 +125,9 @@
             <button id="micToggleBtn" class="btn btn-mic-off" type="button">
               🎙️ マイク ON にする
             </button>
+            <button id="recToggleBtn" class="btn btn-rec-idle" type="button" disabled>
+              ⏺ 録音
+            </button>
           </div>
 
           <div class="mic-notice">
@@ -152,6 +155,14 @@
                 <span>自分の声モニター（イヤホンへの返し）</span>
               </label>
               <span class="toggle-hint">遅延が気になるときはOFF推奨（音程バー判定は継続）</span>
+            </div>
+
+            <div class="toggle-row">
+              <label class="toggle-label" for="noiseGateToggle">
+                <input id="noiseGateToggle" type="checkbox" />
+                <span>🔇 ノイズゲート（無音時に声をカット）</span>
+              </label>
+              <span class="toggle-hint">息・環境音を自動でミュート（閾値: -45dBFS）</span>
             </div>
 
             <div class="mixer-level-row">
@@ -208,6 +219,21 @@
                 class="range-input range-violet"
               />
             </div>
+
+            <div class="slider-row">
+              <div class="slider-label-row">
+                <label for="reverbSlider">🏛️ リバーブ (Reverb)</label>
+                <span id="reverbValue" class="slider-value">0%</span>
+              </div>
+              <input
+                id="reverbSlider"
+                type="range"
+                min="0"
+                max="100"
+                value="0"
+                class="range-input range-green"
+              />
+            </div>
           </div>
 
           <!-- Voice Changer Presets -->
@@ -229,6 +255,34 @@
               <button type="button" class="preset-btn" data-preset="high">
                 高音強調
               </button>
+            </div>
+          </div>
+
+          <!-- Vocal EQ -->
+          <div class="eq-section">
+            <div class="section-subtitle">🎚️ ボーカルEQ</div>
+            <div class="eq-grid">
+              <div class="slider-row">
+                <div class="slider-label-row">
+                  <label for="eqLowSlider">LOW (150Hz)</label>
+                  <span id="eqLowValue" class="slider-value">+0dB</span>
+                </div>
+                <input id="eqLowSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-cyan" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-label-row">
+                  <label for="eqMidSlider">MID (1kHz)</label>
+                  <span id="eqMidValue" class="slider-value">+0dB</span>
+                </div>
+                <input id="eqMidSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-pink" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-label-row">
+                  <label for="eqHighSlider">HIGH (5kHz)</label>
+                  <span id="eqHighValue" class="slider-value">+0dB</span>
+                </div>
+                <input id="eqHighSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-violet" />
+              </div>
             </div>
           </div>
         </div>
