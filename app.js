@@ -633,7 +633,11 @@
 
       // Reverb (ConvolverNode with synthesized impulse response)
       const reverbConv = ctx.createConvolver();
-      reverbConv.buffer = createReverbImpulse(ctx, 2.5, 2.0);
+      try {
+        reverbConv.buffer = createReverbImpulse(ctx, 2.5, 2.0);
+      } catch (reverbErr) {
+        console.warn('Reverb impulse generation failed, reverb disabled:', reverbErr);
+      }
       const reverbWet = ctx.createGain();
       reverbWet.gain.value = 0.0;
 
@@ -725,13 +729,14 @@
       showToast('マイクをONにしました。ハウリング防止のためイヤホンをご使用ください。', 'success');
     } catch (err) {
       console.error('Microphone error:', err);
-      let msg = 'マイクの起動に失敗しました。';
+      let msg = `マイクの起動に失敗しました。(${err.name})`;
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
         msg = 'マイクの使用許可が拒否されました。ブラウザの設定からマイクを許可してください。';
       } else if (err.name === 'NotFoundError') {
         msg = 'マイクデバイスが見つかりませんでした。';
       }
       showToast(msg, 'error');
+      console.error('Microphone startup error name:', err.name, 'message:', err.message, err);
       stopMicrophone();
     }
   }
@@ -804,9 +809,11 @@
     });
     state.activeOscillators = [];
 
-    if (state.voiceInputGain) {
+    // noiseGateGain の下流プリセットノードのみ切断する
+    // voiceInputGain は source → voiceIn の接続を維持するため触らない
+    if (state.noiseGateGain) {
       try {
-        state.voiceInputGain.disconnect();
+        state.noiseGateGain.disconnect();
       } catch {
         // Ignore disconnect error
       }
@@ -840,13 +847,8 @@
 
     clearActiveVoiceNodes();
 
-    // Re-connect source → voiceInputGain → noiseGateGain after clearActiveVoiceNodes() severed them
-    if (state.micSource && state.voiceInputGain) {
-      state.micSource.connect(state.voiceInputGain);
-    }
-    if (state.voiceInputGain && state.noiseGateGain) {
-      state.voiceInputGain.connect(state.noiseGateGain);
-    }
+    // noiseGateGain.disconnect() で下流が全断されたので voiceOut への経路を再配線する
+    // source → voiceIn → noiseGate の上流は切っていないのでそのまま
 
     if (preset === 'radio') {
       const hp = ctx.createBiquadFilter();
