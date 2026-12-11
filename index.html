@@ -1,10 +1,10 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GitKaraoke Studio  Eブラウザカラオケ</title>
-  <meta name="build-version" content="762b237 (2026-12-11 16:24)" />
+  <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
+  <meta name="build-version" content="c4bdd3b (2026-12-11 16:28)" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -27,7 +27,7 @@
 
       <div class="topbar-warning" role="note">
         <span class="warning-icon" aria-hidden="true">🎧</span>
-        <span>ハウリング防止のため、Estrong>イヤホン・ヘッド�Eン</strong>の着用を強く推奨しまぁE/span>
+        <span>ハウリング防止のため、Estrong>イヤホン・ヘッド�Eン</strong>の着用を強く推奨しまぁE/span>
       </div>
 
       <div class="topbar-actions">
@@ -45,15 +45,15 @@
         <!-- YouTube Player Card -->
         <div class="card player-card">
           <div class="card-header">
-            <h2 class="card-title">🎬 スチE�Eジプレイヤー</h2>
-            <div class="now-playing-meta" id="nowPlayingMeta">曲が選択されてぁE��せん</div>
+            <h2 class="card-title">🎬 スチE�Eジプレイヤー</h2>
+            <div class="now-playing-meta" id="nowPlayingMeta">曲が選択されてぁE��せん</div>
           </div>
 
           <div class="video-wrapper">
             <div id="playerPlaceholder" class="player-placeholder">
               <div class="placeholder-inner">
                 <div class="placeholder-emoji">🎶</div>
-                <p class="placeholder-title">右のパネルから曲を検索、また�EURL/IDを読み込んでください</p>
+                <p class="placeholder-title">右のパネルから曲を検索、また�EURL/IDを読み込んでください</p>
                 <p class="placeholder-desc">
                   YouTube APIキーが未設定でも、動画URL・IDの直接入力ですぐに歌えまぁE                </p>
               </div>
@@ -107,7 +107,7 @@
           <div class="canvas-container">
             <canvas id="pitchCanvas"></canvas>
             <div id="pitchOverlay" class="canvas-overlay">
-              マイクめEON にするとリアルタイムで音程�E軌跡が表示されまぁE            </div>
+              マイクめEON にするとリアルタイムで音程�E軌跡が表示されまぁE            </div>
           </div>
         </div>
       </section>
@@ -117,9 +117,9 @@
         <!-- Audio Mixer & Vocal Effects Card -->
         <div class="card mixer-card">
           <div class="card-header">
-            <h2 class="card-title">🎛�E�Eボ�Eカルミキサー</h2>
+            <h2 class="card-title">🎛�E�Eボ�Eカルミキサー</h2>
             <button id="micToggleBtn" class="btn btn-mic-off" type="button">
-              🎙�E�Eマイク ON にする
+              🎙�E�Eマイク ON にする
             </button>
             <button id="recToggleBtn" class="btn btn-rec-idle" type="button" disabled>
               ⏺ 録音
@@ -127,37 +127,37 @@
           </div>
 
           <div class="mic-notice">
-            ※ スピ�Eカー出力�EままマイクをONにするとハウリング�E�キーンとぁE��音�E�が発生します。忁E��イヤホン・ヘッド�Eンをご使用ください、E          </div>
+            ※ スピ�Eカー出力�EままマイクをONにするとハウリング�E�キーンとぁE��音�E�が発生します。忁E��イヤホン・ヘッド�Eンをご使用ください、E          </div>
 
           <!-- Low-Latency & Monitor Controls -->
           <div class="latency-panel">
             <div class="latency-header">
-              <span class="latency-title">⚡ レイチE��シ�E�遅延�E�対筁E/span>
-              <span id="audioLatencyBadge" class="latency-badge">遁E��: 征E��中</span>
+              <span class="latency-title">⚡ レイチE��シ�E�遅延�E�対筁E/span>
+              <span id="audioLatencyBadge" class="latency-badge">遁E��: 征E��中</span>
             </div>
 
             <div class="toggle-row">
               <label class="toggle-label" for="lowLatencyToggle">
                 <input id="lowLatencyToggle" type="checkbox" />
-                <span>趁E��遅延モード！EEC・ノイズ抑制OFF�E�E/span>
+                <span>趁E��遅延モード！EEC・ノイズ抑制OFF�E�E/span>
               </label>
-              <span class="toggle-hint">有線イヤホン時に遁E��を削減（※一部マイクでは音が�EらなぁE��合あり！E/span>
+              <span class="toggle-hint">有線イヤホン時に遁E��を削減（※一部マイクでは音が�EらなぁE��合あり！E/span>
             </div>
 
             <div class="toggle-row">
               <label class="toggle-label" for="monitorToggle">
                 <input id="monitorToggle" type="checkbox" checked />
-                <span>自刁E�E声モニター�E�イヤホンへの返し�E�E/span>
+                <span>自刁E�E声モニター�E�イヤホンへの返し�E�E/span>
               </label>
-              <span class="toggle-hint">遁E��が気になるとき�EOFF推奨�E�音程バー判定�E継続！E/span>
+              <span class="toggle-hint">遁E��が気になるとき�EOFF推奨�E�音程バー判定�E継続！E/span>
             </div>
 
             <div class="toggle-row">
               <label class="toggle-label" for="noiseGateToggle">
                 <input id="noiseGateToggle" type="checkbox" />
-                <span>🔇 ノイズゲート（無音時に声をカチE���E�E/span>
+                <span>🔇 ノイズゲート（無音時に声をカチE���E�E/span>
               </label>
-              <span class="toggle-hint">息・環墁E��を�E動でミュート（閾値: -45dBFS�E�E/span>
+              <span class="toggle-hint">息・環墁E��を�E動でミュート（閾値: -45dBFS�E�E/span>
             </div>
 
             <div class="mixer-level-row">
@@ -217,7 +217,7 @@
 
             <div class="slider-row">
               <div class="slider-label-row">
-                <label for="reverbSlider">🏛�E�Eリバ�EチE(Reverb)</label>
+                <label for="reverbSlider">🏛�E�Eリバ�EチE(Reverb)</label>
                 <span id="reverbValue" class="slider-value">0%</span>
               </div>
               <input
@@ -233,10 +233,10 @@
 
           <!-- Voice Changer Presets -->
           <div class="voice-presets-section">
-            <div class="section-subtitle">🗣�E�Eボイスチェンジ</div>
-            <div class="preset-grid" id="voicePresetGroup" role="radiogroup" aria-label="ボイスチェンジプリセチE��">
+            <div class="section-subtitle">🗣�E�Eボイスチェンジ</div>
+            <div class="preset-grid" id="voicePresetGroup" role="radiogroup" aria-label="ボイスチェンジプリセチE��">
               <button type="button" class="preset-btn active" data-preset="normal">
-                ノ�Eマル
+                ノ�Eマル
               </button>
               <button type="button" class="preset-btn" data-preset="radio">
                 ラジオ風
@@ -255,7 +255,7 @@
 
           <!-- Vocal EQ -->
           <div class="eq-section">
-            <div class="section-subtitle">🎚�E�Eボ�EカルEQ</div>
+            <div class="section-subtitle">🎚�E�Eボ�EカルEQ</div>
             <div class="eq-grid">
               <div class="slider-row">
                 <div class="slider-label-row">
@@ -319,13 +319,13 @@
             <!-- Direct URL / Video ID Load -->
             <form id="directUrlForm" class="input-group-block">
               <label for="directUrlInput" class="field-label">
-                YouTube URL また�E 動画ID を直接読み込む�E�クォータ消費なし！E              </label>
+                YouTube URL また�E 動画ID を直接読み込む�E�クォータ消費なし！E              </label>
               <div class="inline-form">
                 <input
                   id="directUrlInput"
                   type="text"
                   class="text-input"
-                  placeholder="https://www.youtube.com/watch?v=... また�E 11桁ID"
+                  placeholder="https://www.youtube.com/watch?v=... また�E 11桁ID"
                   autocomplete="off"
                 />
                 <button type="submit" class="btn btn-secondary">読込</button>
@@ -336,7 +336,7 @@
             <form id="searchForm" class="input-group-block">
               <div class="label-between">
                 <label for="searchInput" class="field-label">
-                  キーワード検索�E�EouTube Data API v3�E�E                </label>
+                  キーワード検索�E�EouTube Data API v3�E�E                </label>
                 <span id="quotaHint" class="quota-hint" title="検索ボタン押下時のみAPIを実行しまぁE>
                   本日の検索: 0囁E                </span>
               </div>
@@ -356,8 +356,8 @@
 
             <div id="searchResultsList" class="song-list">
               <div class="empty-list-msg">
-                検索キーワードを入力して「検索」�Eタンを押してください、Ebr />
-                �E�E日100回�E無料クォータ節紁E�Eため、�E動検索は行いません�E�E              </div>
+                検索キーワードを入力して「検索」�Eタンを押してください、Ebr />
+                �E�E日100回�E無料クォータ節紁E�Eため、�E動検索は行いません�E�E              </div>
             </div>
           </div>
 
@@ -377,7 +377,7 @@
           <!-- Tab 3: History -->
           <div id="tab-history" class="tab-panel">
             <div class="list-toolbar">
-              <span class="list-toolbar-note" id="historySyncNote">最近�E歌唱履歴</span>
+              <span class="list-toolbar-note" id="historySyncNote">最近�E歌唱履歴</span>
               <div class="toolbar-btn-group">
                 <button id="refreshGasBtn2" type="button" class="btn btn-xs btn-secondary">
                   🔄 同期
@@ -406,7 +406,7 @@
 
       <form id="settingsForm" class="modal-body">
         <p class="modal-desc">
-          設定値はお使ぁE�Eブラウザの <code>localStorage</code> にのみ保存され、ソースコードや外部へ送信されることはありません、E        </p>
+          設定値はお使ぁE�Eブラウザの <code>localStorage</code> にのみ保存され、ソースコードや外部へ送信されることはありません、E        </p>
 
         <div class="form-field">
           <label for="ytApiKeyInput" class="field-label">YouTube Data API v3 キー</label>
@@ -421,11 +421,11 @@
             <button id="toggleApiKeyVisBtn" type="button" class="btn btn-secondary">表示</button>
           </div>
           <p class="field-help">
-            動画検索機�Eを使ぁE��合に設定します（未設定でもURL/ID直接入力で再生可能�E�、E          </p>
+            動画検索機�Eを使ぁE��合に設定します（未設定でもURL/ID直接入力で再生可能�E�、E          </p>
         </div>
 
         <div class="form-field">
-          <label for="gasUrlInput" class="field-label">GAS Webアプリ URL�E�お気に入り�E履歴同期用�E�E/label>
+          <label for="gasUrlInput" class="field-label">GAS Webアプリ URL�E�お気に入り�E履歴同期用�E�E/label>
           <input
             id="gasUrlInput"
             type="url"
@@ -434,7 +434,7 @@
             autocomplete="off"
           />
           <p class="field-help">
-            未設定�E場合�Eブラウザ冁E�E <code>localStorage</code> に一時保存されます、E          </p>
+            未設定�E場合�Eブラウザ冁E�E <code>localStorage</code> に一時保存されます、E          </p>
         </div>
 
         <div class="test-connection-row">
@@ -445,7 +445,7 @@
 
         <div class="modal-footer">
           <button id="clearSettingsBtn" type="button" class="btn btn-danger-outline">
-            設定をリセチE��
+            設定をリセチE��
           </button>
           <div class="modal-footer-right">
             <button id="cancelSettingsBtn" type="button" class="btn btn-secondary">
