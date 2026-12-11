@@ -1125,8 +1125,16 @@ input {
   border-color: var(--green);
 }
 
-/* EQ section */
-.eq-section {
+/* Build version footer */
+.build-footer {
+  text-align: right;
+  padding: 4px 8px;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  opacity: 0.6;
+}
   margin-top: 16px;
   padding-top: 14px;
   border-top: 1px solid var(--border-subtle);

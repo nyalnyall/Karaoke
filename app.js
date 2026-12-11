@@ -2053,6 +2053,14 @@
   }
 
   function init() {
+    // ビルドバージョンをフッターに表示
+    const buildMeta = document.querySelector('meta[name="build-version"]');
+    const buildVersion = buildMeta ? buildMeta.getAttribute('content') : 'dev';
+    const footer = document.getElementById('buildFooter');
+    if (footer) {
+      footer.textContent = `build: ${buildVersion}`;
+    }
+
     restoreMixerPrefs();
     updateQuotaUI();
     updateGasStatusUI();
