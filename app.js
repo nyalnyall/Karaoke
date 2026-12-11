@@ -600,9 +600,10 @@
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       // 超低遅延モード: latencyHint=0 でブラウザに最小バッファを要求（Chrome有効、他は無視）
-      // 標準モード: 'interactive' より小さい 0.02 秒ヒントで中間的な低遅延を狙う
+      // 標準モード: 0.02秒ヒントで中間的な低遅延を狙う
+      // sampleRate は指定しない（YouTube IFrame と競合する可能性があるため）
       const latencyHint = state.lowLatencyMode ? 0 : 0.02;
-      const ctx = new AudioCtx({ latencyHint, sampleRate: 48000 });
+      const ctx = new AudioCtx({ latencyHint });
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
@@ -1916,6 +1917,11 @@
    * Event Binding & Bootstrap
    * ========================================================================= */
   function bindEvents() {
+    // null チェック: dom要素が取得できていない場合はエラーを出して継続
+    Object.entries(dom).forEach(([key, el]) => {
+      if (el === null) console.warn(`dom.${key} is null — HTML に id="${key}" が存在しない可能性`);
+    });
+
     // Player Transport & Song Actions
     dom.playBtn.addEventListener('click', () => {
       if (state.ytPlayer && typeof state.ytPlayer.playVideo === 'function') {
