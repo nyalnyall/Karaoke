@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GitKaraoke Studio — ブラウザカラオケ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">🎤</div>
+        <div>
+          <h1 class="brand-title">GitKaraoke <span class="brand-badge">STUDIO</span></h1>
+          <p class="brand-sub">Browser Karaoke Mixer &amp; Pitch Monitor</p>
+        </div>
+      </div>
+
+      <div class="topbar-warning" role="note">
+        <span class="warning-icon" aria-hidden="true">🎧</span>
+        <span>ハウリング防止のため、<strong>イヤホン・ヘッドホン</strong>の着用を強く推奨します</span>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="micStatusBadge" class="status-pill status-off">マイク OFF</span>
+        <span id="gasStatusBadge" class="status-pill status-local" title="GAS設定状況">ローカル保存</span>
+        <button id="openSettingsBtn" class="btn btn-secondary" type="button">
+          ⚙️ 設定
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content Grid -->
+    <main class="main-grid">
+      <!-- Left Column: Player & Pitch Monitor -->
+      <section class="stage-column">
+        <!-- YouTube Player Card -->
+        <div class="card player-card">
+          <div class="card-header">
+            <h2 class="card-title">🎬 ステージプレイヤー</h2>
+            <div class="now-playing-meta" id="nowPlayingMeta">曲が選択されていません</div>
+          </div>
+
+          <div class="video-wrapper">
+            <div id="playerPlaceholder" class="player-placeholder">
+              <div class="placeholder-inner">
+                <div class="placeholder-emoji">🎶</div>
+                <p class="placeholder-title">右のパネルから曲を検索、またはURL/IDを読み込んでください</p>
+                <p class="placeholder-desc">
+                  YouTube APIキーが未設定でも、動画URL・IDの直接入力ですぐに歌えます
+                </p>
+              </div>
+            </div>
+            <div id="ytPlayer"></div>
+          </div>
+
+          <!-- Transport & Song Action Bar -->
+          <div class="player-controls">
+            <div class="transport-group">
+              <button id="playBtn" class="btn btn-primary" type="button" disabled>
+                ▶ 再生
+              </button>
+              <button id="pauseBtn" class="btn btn-secondary" type="button" disabled>
+                ⏸ 一時停止
+              </button>
+              <button id="rewindBtn" class="btn btn-secondary" type="button" disabled>
+                ⏮ 頭出し
+              </button>
+            </div>
+
+            <div class="song-actions-group">
+              <button id="favoriteCurrentBtn" class="btn btn-outline" type="button" disabled>
+                ☆ お気に入り登録
+              </button>
+              <button id="saveHistoryBtn" class="btn btn-accent" type="button" disabled>
+                📝 履歴に保存
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Real-time Pitch Bar Card -->
+        <div class="card pitch-card">
+          <div class="card-header pitch-header">
+            <div class="pitch-title-group">
+              <h2 class="card-title">🎵 リアルタイム音程バー</h2>
+              <span class="pitch-range-label">C3 〜 C6</span>
+            </div>
+
+            <div class="pitch-readout">
+              <div class="note-badge" id="currentNoteDisplay">--</div>
+              <div class="freq-meta">
+                <span id="currentFreqDisplay">--- Hz</span>
+                <span id="currentCentsDisplay" class="cents-label">±0¢</span>
+              </div>
+              <div class="level-meter-wrap" title="マイク入力レベル">
+                <div id="micLevelFill" class="level-meter-fill"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-container">
+            <canvas id="pitchCanvas"></canvas>
+            <div id="pitchOverlay" class="canvas-overlay">
+              マイクを ON にするとリアルタイムで音程の軌跡が表示されます
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Mixer & Search/Lists -->
+      <aside class="console-column">
+        <!-- Audio Mixer & Vocal Effects Card -->
+        <div class="card mixer-card">
+          <div class="card-header">
+            <h2 class="card-title">🎛️ ボーカルミキサー</h2>
+            <button id="micToggleBtn" class="btn btn-mic-off" type="button">
+              🎙️ マイク ON にする
+            </button>
+          </div>
+
+          <div class="mic-notice">
+            ※ スピーカー出力のままマイクをONにするとハウリング（キーンという音）が発生します。必ずイヤホン・ヘッドホンをご使用ください。
+          </div>
+
+          <!-- Volume & Echo Sliders -->
+          <div class="sliders-stack">
+            <div class="slider-row">
+              <div class="slider-label-row">
+                <label for="bgmVolumeSlider">🎹 BGM音量 (YouTube)</label>
+                <span id="bgmVolumeValue" class="slider-value">80%</span>
+              </div>
+              <input
+                id="bgmVolumeSlider"
+                type="range"
+                min="0"
+                max="100"
+                value="80"
+                class="range-input range-cyan"
+              />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-label-row">
+                <label for="micVolumeSlider">🎤 マイク音量 (Vocal)</label>
+                <span id="micVolumeValue" class="slider-value">100%</span>
+              </div>
+              <input
+                id="micVolumeSlider"
+                type="range"
+                min="0"
+                max="200"
+                value="100"
+                class="range-input range-pink"
+              />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-label-row">
+                <label for="echoSlider">✨ エコー (Delay + Feedback)</label>
+                <span id="echoValue" class="slider-value">35%</span>
+              </div>
+              <input
+                id="echoSlider"
+                type="range"
+                min="0"
+                max="100"
+                value="35"
+                class="range-input range-violet"
+              />
+            </div>
+          </div>
+
+          <!-- Voice Changer Presets -->
+          <div class="voice-presets-section">
+            <div class="section-subtitle">🗣️ ボイスチェンジ</div>
+            <div class="preset-grid" id="voicePresetGroup" role="radiogroup" aria-label="ボイスチェンジプリセット">
+              <button type="button" class="preset-btn active" data-preset="normal">
+                ノーマル
+              </button>
+              <button type="button" class="preset-btn" data-preset="radio">
+                ラジオ風
+              </button>
+              <button type="button" class="preset-btn" data-preset="robot">
+                ロボット風
+              </button>
+              <button type="button" class="preset-btn" data-preset="bass">
+                低音強調
+              </button>
+              <button type="button" class="preset-btn" data-preset="high">
+                高音強調
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Search, Favorites & History Tabs Card -->
+        <div class="card library-card">
+          <div class="tabs-bar" role="tablist">
+            <button
+              type="button"
+              class="tab-btn active"
+              data-tab="search"
+              role="tab"
+              aria-selected="true"
+            >
+              🔍 検索 / URL
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              data-tab="favorites"
+              role="tab"
+              aria-selected="false"
+            >
+              ★ お気に入り <span id="favCountBadge" class="count-badge">0</span>
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              data-tab="history"
+              role="tab"
+              aria-selected="false"
+            >
+              🕒 歌唱履歴 <span id="historyCountBadge" class="count-badge">0</span>
+            </button>
+          </div>
+
+          <!-- Tab 1: Search & Direct URL -->
+          <div id="tab-search" class="tab-panel active">
+            <!-- Direct URL / Video ID Load -->
+            <form id="directUrlForm" class="input-group-block">
+              <label for="directUrlInput" class="field-label">
+                YouTube URL または 動画ID を直接読み込む（クォータ消費なし）
+              </label>
+              <div class="inline-form">
+                <input
+                  id="directUrlInput"
+                  type="text"
+                  class="text-input"
+                  placeholder="https://www.youtube.com/watch?v=... または 11桁ID"
+                  autocomplete="off"
+                />
+                <button type="submit" class="btn btn-secondary">読込</button>
+              </div>
+            </form>
+
+            <!-- Keyword Search (Button Submit Only) -->
+            <form id="searchForm" class="input-group-block">
+              <div class="label-between">
+                <label for="searchInput" class="field-label">
+                  キーワード検索（YouTube Data API v3）
+                </label>
+                <span id="quotaHint" class="quota-hint" title="検索ボタン押下時のみAPIを実行します">
+                  本日の検索: 0回
+                </span>
+              </div>
+              <div class="inline-form">
+                <input
+                  id="searchInput"
+                  type="text"
+                  class="text-input"
+                  placeholder="例: 曲名 カラオケ 歌詞付き"
+                  autocomplete="off"
+                />
+                <button id="searchSubmitBtn" type="submit" class="btn btn-primary">
+                  検索
+                </button>
+              </div>
+            </form>
+
+            <div id="searchResultsList" class="song-list">
+              <div class="empty-list-msg">
+                検索キーワードを入力して「検索」ボタンを押してください。<br />
+                （1日100回の無料クォータ節約のため、自動検索は行いません）
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Favorites -->
+          <div id="tab-favorites" class="tab-panel">
+            <div class="list-toolbar">
+              <span class="list-toolbar-note" id="favSyncNote">お気に入り曲一覧</span>
+              <button id="refreshGasBtn1" type="button" class="btn btn-xs btn-secondary">
+                🔄 同期
+              </button>
+            </div>
+            <div id="favoritesList" class="song-list">
+              <div class="empty-list-msg">お気に入り登録された曲はまだありません</div>
+            </div>
+          </div>
+
+          <!-- Tab 3: History -->
+          <div id="tab-history" class="tab-panel">
+            <div class="list-toolbar">
+              <span class="list-toolbar-note" id="historySyncNote">最近の歌唱履歴</span>
+              <div class="toolbar-btn-group">
+                <button id="refreshGasBtn2" type="button" class="btn btn-xs btn-secondary">
+                  🔄 同期
+                </button>
+                <button id="clearHistoryBtn" type="button" class="btn btn-xs btn-danger-outline">
+                  🗑 履歴クリア
+                </button>
+              </div>
+            </div>
+            <div id="historyList" class="song-list">
+              <div class="empty-list-msg">歌唱履歴はまだありません</div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">⚙️ API・バックエンド設定</h2>
+        <button id="closeSettingsBtn" type="button" class="icon-close-btn" aria-label="閉じる">✕</button>
+      </div>
+
+      <form id="settingsForm" class="modal-body">
+        <p class="modal-desc">
+          設定値はお使いのブラウザの <code>localStorage</code> にのみ保存され、ソースコードや外部へ送信されることはありません。
+        </p>
+
+        <div class="form-field">
+          <label for="ytApiKeyInput" class="field-label">YouTube Data API v3 キー</label>
+          <div class="inline-form">
+            <input
+              id="ytApiKeyInput"
+              type="password"
+              class="text-input"
+              placeholder="AIzaSy..."
+              autocomplete="off"
+            />
+            <button id="toggleApiKeyVisBtn" type="button" class="btn btn-secondary">表示</button>
+          </div>
+          <p class="field-help">
+            動画検索機能を使う場合に設定します（未設定でもURL/ID直接入力で再生可能）。
+          </p>
+        </div>
+
+        <div class="form-field">
+          <label for="gasUrlInput" class="field-label">GAS Webアプリ URL（お気に入り・履歴同期用）</label>
+          <input
+            id="gasUrlInput"
+            type="url"
+            class="text-input"
+            placeholder="https://script.google.com/macros/s/.../exec"
+            autocomplete="off"
+          />
+          <p class="field-help">
+            未設定の場合はブラウザ内の <code>localStorage</code> に一時保存されます。
+          </p>
+        </div>
+
+        <div class="test-connection-row">
+          <button id="testGasBtn" type="button" class="btn btn-outline">
+            🔌 GAS接続テスト
+          </button>
+          <span id="gasTestResult" class="test-result-text"></span>
+        </div>
+
+        <div class="modal-footer">
+          <button id="clearSettingsBtn" type="button" class="btn btn-danger-outline">
+            設定をリセット
+          </button>
+          <div class="modal-footer-right">
+            <button id="cancelSettingsBtn" type="button" class="btn btn-secondary">
+              キャンセル
+            </button>
+            <button type="submit" class="btn btn-primary">
+              保存する
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

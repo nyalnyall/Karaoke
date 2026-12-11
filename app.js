@@ -1,0 +1,1674 @@
+(() => {
+  'use strict';
+
+  /* =========================================================================
+   * Constants & Storage Keys
+   * ========================================================================= */
+  const STORAGE_KEYS = {
+    YT_API_KEY: 'gitkaraoke_yt_api_key',
+    GAS_URL: 'gitkaraoke_gas_url',
+    FAVORITES: 'gitkaraoke_favorites_cache',
+    HISTORY: 'gitkaraoke_history_cache',
+    QUOTA: 'gitkaraoke_yt_quota',
+    MIXER: 'gitkaraoke_mixer_prefs',
+  };
+
+  const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const MIN_MIDI = 48; // C3 (~130.81 Hz)
+  const MAX_MIDI = 84; // C6 (~1046.50 Hz)
+  const PITCH_HISTORY_LEN = 220;
+
+  /* =========================================================================
+   * Application State
+   * ========================================================================= */
+  const state = {
+    ytApiKey: localStorage.getItem(STORAGE_KEYS.YT_API_KEY) || '',
+    gasUrl: localStorage.getItem(STORAGE_KEYS.GAS_URL) || '',
+    favorites: loadJson(STORAGE_KEYS.FAVORITES, []),
+    history: loadJson(STORAGE_KEYS.HISTORY, []),
+    searchResults: [],
+    currentSong: null,
+
+    // Mixer preferences
+    bgmVolume: 80,
+    micVolume: 100,
+    echoLevel: 35,
+    voicePreset: 'normal',
+
+    // YouTube IFrame API
+    ytApiReady: false,
+    ytPlayer: null,
+    pendingVideoId: null,
+
+    // Web Audio API
+    micActive: false,
+    mediaStream: null,
+    audioCtx: null,
+    micSource: null,
+    dryAnalyser: null,
+    voiceInputGain: null,
+    voiceOutGain: null,
+    echoDryGain: null,
+    echoWetGain: null,
+    delayNode: null,
+    echoFilter: null,
+    echoFeedbackGain: null,
+    micMasterGain: null,
+    safetyCompressor: null,
+    activeVoiceNodes: [],
+    activeOscillators: [],
+
+    // Pitch Detection & Canvas
+    pitchRafId: null,
+    pitchBuffer: null,
+    pitchHistory: new Array(PITCH_HISTORY_LEN).fill(null),
+    smoothedMidi: null,
+  };
+
+  /* =========================================================================
+   * DOM References
+   * ========================================================================= */
+  const dom = {
+    micStatusBadge: document.getElementById('micStatusBadge'),
+    gasStatusBadge: document.getElementById('gasStatusBadge'),
+    openSettingsBtn: document.getElementById('openSettingsBtn'),
+
+    // Player
+    playerPlaceholder: document.getElementById('playerPlaceholder'),
+    nowPlayingMeta: document.getElementById('nowPlayingMeta'),
+    playBtn: document.getElementById('playBtn'),
+    pauseBtn: document.getElementById('pauseBtn'),
+    rewindBtn: document.getElementById('rewindBtn'),
+    favoriteCurrentBtn: document.getElementById('favoriteCurrentBtn'),
+    saveHistoryBtn: document.getElementById('saveHistoryBtn'),
+
+    // Pitch Monitor
+    currentNoteDisplay: document.getElementById('currentNoteDisplay'),
+    currentFreqDisplay: document.getElementById('currentFreqDisplay'),
+    currentCentsDisplay: document.getElementById('currentCentsDisplay'),
+    micLevelFill: document.getElementById('micLevelFill'),
+    pitchCanvas: document.getElementById('pitchCanvas'),
+    pitchOverlay: document.getElementById('pitchOverlay'),
+
+    // Mixer
+    micToggleBtn: document.getElementById('micToggleBtn'),
+    bgmVolumeSlider: document.getElementById('bgmVolumeSlider'),
+    bgmVolumeValue: document.getElementById('bgmVolumeValue'),
+    micVolumeSlider: document.getElementById('micVolumeSlider'),
+    micVolumeValue: document.getElementById('micVolumeValue'),
+    echoSlider: document.getElementById('echoSlider'),
+    echoValue: document.getElementById('echoValue'),
+    voicePresetGroup: document.getElementById('voicePresetGroup'),
+
+    // Tabs & Lists
+    tabBtns: document.querySelectorAll('.tab-btn'),
+    tabPanels: document.querySelectorAll('.tab-panel'),
+    directUrlForm: document.getElementById('directUrlForm'),
+    directUrlInput: document.getElementById('directUrlInput'),
+    searchForm: document.getElementById('searchForm'),
+    searchInput: document.getElementById('searchInput'),
+    searchSubmitBtn: document.getElementById('searchSubmitBtn'),
+    quotaHint: document.getElementById('quotaHint'),
+    searchResultsList: document.getElementById('searchResultsList'),
+    favoritesList: document.getElementById('favoritesList'),
+    historyList: document.getElementById('historyList'),
+    favCountBadge: document.getElementById('favCountBadge'),
+    historyCountBadge: document.getElementById('historyCountBadge'),
+    favSyncNote: document.getElementById('favSyncNote'),
+    historySyncNote: document.getElementById('historySyncNote'),
+    refreshGasBtn1: document.getElementById('refreshGasBtn1'),
+    refreshGasBtn2: document.getElementById('refreshGasBtn2'),
+    clearHistoryBtn: document.getElementById('clearHistoryBtn'),
+
+    // Settings Modal
+    settingsModal: document.getElementById('settingsModal'),
+    settingsForm: document.getElementById('settingsForm'),
+    closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+    cancelSettingsBtn: document.getElementById('cancelSettingsBtn'),
+    clearSettingsBtn: document.getElementById('clearSettingsBtn'),
+    ytApiKeyInput: document.getElementById('ytApiKeyInput'),
+    toggleApiKeyVisBtn: document.getElementById('toggleApiKeyVisBtn'),
+    gasUrlInput: document.getElementById('gasUrlInput'),
+    testGasBtn: document.getElementById('testGasBtn'),
+    gasTestResult: document.getElementById('gasTestResult'),
+
+    toastContainer: document.getElementById('toastContainer'),
+  };
+
+  /* =========================================================================
+   * Utility Helpers
+   * ========================================================================= */
+  function loadJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (err) {
+      console.warn('localStorage write failed:', err);
+    }
+  }
+
+  function decodeHtmlEntities(str) {
+    if (!str) return '';
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(str, 'text/html');
+    return doc.documentElement.textContent || str;
+  }
+
+  function showToast(message, type = 'info') {
+    const el = document.createElement('div');
+    el.className = `toast toast-${type}`;
+    el.textContent = message;
+    dom.toastContainer.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 3600);
+  }
+
+  function formatTimestamp(isoString) {
+    if (!isoString) return '';
+    const d = new Date(isoString);
+    if (Number.isNaN(d.getTime())) return '';
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${m}/${day} ${hh}:${mm}`;
+  }
+
+  function getTodayString() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function getQuotaCount() {
+    const today = getTodayString();
+    const q = loadJson(STORAGE_KEYS.QUOTA, { date: today, count: 0 });
+    if (q.date !== today) {
+      return 0;
+    }
+    return Number(q.count) || 0;
+  }
+
+  function incrementQuotaCount() {
+    const today = getTodayString();
+    const nextCount = getQuotaCount() + 1;
+    saveJson(STORAGE_KEYS.QUOTA, { date: today, count: nextCount });
+    updateQuotaUI();
+  }
+
+  function updateQuotaUI() {
+    const count = getQuotaCount();
+    dom.quotaHint.textContent = `本日の検索: ${count}回`;
+  }
+
+  function getThumbnailUrl(videoId) {
+    return `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
+  }
+
+  /**
+   * Extract an 11-character YouTube video ID from a URL or raw ID.
+   */
+  function extractVideoId(input) {
+    const trimmed = (input || '').trim();
+    if (!trimmed) return null;
+
+    if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) {
+      return trimmed;
+    }
+
+    try {
+      const url = new URL(trimmed);
+      const host = url.hostname.replace(/^www\./, '');
+
+      if (host === 'youtu.be') {
+        const seg = url.pathname.split('/').filter(Boolean)[0];
+        if (seg && /^[a-zA-Z0-9_-]{11}$/.test(seg)) return seg;
+      }
+
+      if (host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) {
+        const vParam = url.searchParams.get('v');
+        if (vParam && /^[a-zA-Z0-9_-]{11}$/.test(vParam)) return vParam;
+
+        const parts = url.pathname.split('/').filter(Boolean);
+        if (parts.length >= 2 && ['embed', 'shorts', 'live', 'v'].includes(parts[0])) {
+          if (/^[a-zA-Z0-9_-]{11}$/.test(parts[1])) return parts[1];
+        }
+      }
+    } catch {
+      // Fallback regex if URL constructor fails on partial URL
+      const match = trimmed.match(/(?:v=|\/shorts\/|\/embed\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+      if (match) return match[1];
+    }
+
+    return null;
+  }
+
+  /* =========================================================================
+   * YouTube IFrame Player API
+   * ========================================================================= */
+  function initYouTubeIframeAPI() {
+    window.onYouTubeIframeAPIReady = () => {
+      state.ytApiReady = true;
+      if (state.pendingVideoId) {
+        const vid = state.pendingVideoId;
+        state.pendingVideoId = null;
+        mountOrLoadPlayer(vid);
+      }
+    };
+
+    const tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    const firstScript = document.getElementsByTagName('script')[0];
+    firstScript.parentNode.insertBefore(tag, firstScript);
+  }
+
+  function mountOrLoadPlayer(videoId) {
+    if (!state.ytApiReady || typeof YT === 'undefined' || !YT.Player) {
+      state.pendingVideoId = videoId;
+      return;
+    }
+
+    if (state.ytPlayer && typeof state.ytPlayer.loadVideoById === 'function') {
+      state.ytPlayer.loadVideoById(videoId);
+      state.ytPlayer.setVolume(state.bgmVolume);
+      return;
+    }
+
+    const playerVars = {
+      playsinline: 1,
+      rel: 0,
+      modestbranding: 1,
+      enablejsapi: 1,
+    };
+    if (window.location.protocol.startsWith('http')) {
+      playerVars.origin = window.location.origin;
+    }
+
+    state.ytPlayer = new YT.Player('ytPlayer', {
+      videoId,
+      playerVars,
+      events: {
+        onReady: (event) => {
+          event.target.setVolume(state.bgmVolume);
+          event.target.playVideo();
+        },
+        onStateChange: handlePlayerStateChange,
+        onError: handlePlayerError,
+      },
+    });
+  }
+
+  function handlePlayerStateChange(event) {
+    if (!state.ytPlayer || !state.currentSong) return;
+
+    if (event.data === YT.PlayerState.PLAYING || event.data === YT.PlayerState.CUED) {
+      if (typeof state.ytPlayer.getVideoData === 'function') {
+        const data = state.ytPlayer.getVideoData();
+        if (data && data.video_id === state.currentSong.videoId && data.title) {
+          const needsTitleUpdate =
+            !state.currentSong.title ||
+            state.currentSong.title.startsWith('YouTube動画 (');
+          if (needsTitleUpdate) {
+            state.currentSong.title = data.title;
+            state.currentSong.channelTitle = data.author || state.currentSong.channelTitle;
+            updateNowPlayingUI();
+          }
+        }
+      }
+    }
+  }
+
+  function handlePlayerError(event) {
+    const code = event.data;
+    let msg = '動画の読み込みに失敗しました。';
+    if (code === 101 || code === 150) {
+      msg = 'この動画は投稿者の設定により外部サイトでの埋め込み再生が禁止されています。別の動画をお試しください。';
+    } else if (code === 100) {
+      msg = '動画が見つからないか、非公開に設定されています。';
+    } else if (code === 2) {
+      msg = '無効な動画IDです。';
+    }
+    showToast(msg, 'error');
+  }
+
+  function loadSong(song) {
+    if (!song || !song.videoId) return;
+
+    state.currentSong = {
+      videoId: song.videoId,
+      title: song.title || `YouTube動画 (${song.videoId})`,
+      channelTitle: song.channelTitle || 'YouTube',
+      thumbnail: song.thumbnail || getThumbnailUrl(song.videoId),
+    };
+
+    dom.playerPlaceholder.classList.add('hidden');
+    dom.playBtn.disabled = false;
+    dom.pauseBtn.disabled = false;
+    dom.rewindBtn.disabled = false;
+    dom.favoriteCurrentBtn.disabled = false;
+    dom.saveHistoryBtn.disabled = false;
+
+    updateNowPlayingUI();
+    mountOrLoadPlayer(song.videoId);
+  }
+
+  function updateNowPlayingUI() {
+    if (!state.currentSong) {
+      dom.nowPlayingMeta.textContent = '曲が選択されていません';
+      dom.favoriteCurrentBtn.classList.remove('favorited');
+      dom.favoriteCurrentBtn.textContent = '☆ お気に入り登録';
+      return;
+    }
+
+    dom.nowPlayingMeta.textContent = `${state.currentSong.title}`;
+    const isFav = state.favorites.some((f) => f.videoId === state.currentSong.videoId);
+    dom.favoriteCurrentBtn.classList.toggle('favorited', isFav);
+    dom.favoriteCurrentBtn.textContent = isFav ? '★ お気に入り済' : '☆ お気に入り登録';
+  }
+
+  /* =========================================================================
+   * YouTube Data API v3 Search (Triggered ONLY on Search Button Submit)
+   * ========================================================================= */
+  async function handleSearchSubmit(event) {
+    event.preventDefault();
+    const query = dom.searchInput.value.trim();
+    if (!query) {
+      showToast('検索キーワードを入力してください。', 'error');
+      return;
+    }
+
+    if (!state.ytApiKey) {
+      showToast('YouTube Data APIキーが未設定です。設定モーダルから登録してください。', 'error');
+      openSettingsModal();
+      return;
+    }
+
+    dom.searchSubmitBtn.disabled = true;
+    dom.searchSubmitBtn.textContent = '検索中...';
+
+    try {
+      const params = new URLSearchParams({
+        part: 'snippet',
+        type: 'video',
+        videoEmbeddable: 'true',
+        maxResults: '10',
+        q: query,
+        key: state.ytApiKey,
+      });
+
+      const res = await fetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`);
+      const json = await res.json();
+
+      if (!res.ok) {
+        const apiMessage = json?.error?.message || `HTTP ${res.status}`;
+        throw new Error(apiMessage);
+      }
+
+      incrementQuotaCount();
+
+      const items = Array.isArray(json.items) ? json.items : [];
+      state.searchResults = items
+        .filter((item) => item?.id?.videoId)
+        .map((item) => ({
+          videoId: item.id.videoId,
+          title: decodeHtmlEntities(item.snippet?.title || '無題'),
+          channelTitle: decodeHtmlEntities(item.snippet?.channelTitle || ''),
+          thumbnail:
+            item.snippet?.thumbnails?.medium?.url ||
+            getThumbnailUrl(item.id.videoId),
+        }));
+
+      renderSearchResults();
+      if (state.searchResults.length === 0) {
+        showToast('埋め込み再生可能な動画が見つかりませんでした。', 'info');
+      }
+    } catch (err) {
+      console.error('YouTube search error:', err);
+      showToast(`検索エラー: ${err.message}`, 'error');
+    } finally {
+      dom.searchSubmitBtn.disabled = false;
+      dom.searchSubmitBtn.textContent = '検索';
+    }
+  }
+
+  function handleDirectUrlSubmit(event) {
+    event.preventDefault();
+    const raw = dom.directUrlInput.value.trim();
+    const videoId = extractVideoId(raw);
+    if (!videoId) {
+      showToast('有効なYouTube URLまたは11桁の動画IDを入力してください。', 'error');
+      return;
+    }
+
+    loadSong({
+      videoId,
+      title: `YouTube動画 (${videoId})`,
+      channelTitle: '直接読込',
+      thumbnail: getThumbnailUrl(videoId),
+    });
+    showToast('動画を読み込みました。', 'success');
+  }
+
+  /* =========================================================================
+   * Web Audio API: Microphone, Voice Changer, Echo, Volume, Pitch Analyser
+   * ========================================================================= */
+  function createSoftClipCurve(amount = 30) {
+    const nSamples = 44100;
+    const curve = new Float32Array(nSamples);
+    const deg = Math.PI / 180;
+    for (let i = 0; i < nSamples; i++) {
+      const x = (i * 2) / nSamples - 1;
+      curve[i] = ((3 + amount) * x * 20 * deg) / (Math.PI + amount * Math.abs(x));
+    }
+    return curve;
+  }
+
+  async function startMicrophone() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('このブラウザまたは環境(HTTPS必須)ではマイク入力を利用できません。', 'error');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: false,
+        },
+      });
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+
+      const source = ctx.createMediaStreamSource(stream);
+
+      // Dry analyser for pitch detection (isolated from echo/voice effects)
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.2;
+      source.connect(analyser);
+
+      // Voice changer stage input/output anchors
+      const voiceIn = ctx.createGain();
+      const voiceOut = ctx.createGain();
+      source.connect(voiceIn);
+
+      // Echo stage (Dry + Feedback Delay with Warm Lowpass)
+      const echoDry = ctx.createGain();
+      echoDry.gain.value = 1.0;
+
+      const delayNode = ctx.createDelay(1.0);
+      delayNode.delayTime.value = 0.28;
+
+      const echoFilter = ctx.createBiquadFilter();
+      echoFilter.type = 'lowpass';
+      echoFilter.frequency.value = 3400;
+
+      const echoFeedback = ctx.createGain();
+      const echoWet = ctx.createGain();
+
+      // Master vocal gain & safety limiter
+      const micMaster = ctx.createGain();
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -10;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 8;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.15;
+
+      // Wire echo & master chain
+      voiceOut.connect(echoDry);
+      echoDry.connect(micMaster);
+
+      voiceOut.connect(delayNode);
+      delayNode.connect(echoFilter);
+      echoFilter.connect(echoWet);
+      echoWet.connect(micMaster);
+
+      echoFilter.connect(echoFeedback);
+      echoFeedback.connect(delayNode);
+
+      micMaster.connect(compressor);
+      compressor.connect(ctx.destination);
+
+      // Store audio graph references
+      state.mediaStream = stream;
+      state.audioCtx = ctx;
+      state.micSource = source;
+      state.dryAnalyser = analyser;
+      state.voiceInputGain = voiceIn;
+      state.voiceOutGain = voiceOut;
+      state.echoDryGain = echoDry;
+      state.delayNode = delayNode;
+      state.echoFilter = echoFilter;
+      state.echoFeedbackGain = echoFeedback;
+      state.echoWetGain = echoWet;
+      state.micMasterGain = micMaster;
+      state.safetyCompressor = compressor;
+      state.pitchBuffer = new Float32Array(analyser.fftSize);
+      state.micActive = true;
+
+      // Apply current mixer parameters
+      applyVoicePreset(state.voicePreset);
+      applyEchoLevel(state.echoLevel);
+      applyMicVolume(state.micVolume);
+
+      updateMicUI(true);
+      startPitchLoop();
+      showToast('マイクをONにしました。ハウリング防止のためイヤホンをご使用ください。', 'success');
+    } catch (err) {
+      console.error('Microphone error:', err);
+      let msg = 'マイクの起動に失敗しました。';
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        msg = 'マイクの使用許可が拒否されました。ブラウザの設定からマイクを許可してください。';
+      } else if (err.name === 'NotFoundError') {
+        msg = 'マイクデバイスが見つかりませんでした。';
+      }
+      showToast(msg, 'error');
+      stopMicrophone();
+    }
+  }
+
+  function stopMicrophone() {
+    if (state.pitchRafId) {
+      cancelAnimationFrame(state.pitchRafId);
+      state.pitchRafId = null;
+    }
+
+    clearActiveVoiceNodes();
+
+    if (state.mediaStream) {
+      state.mediaStream.getTracks().forEach((track) => track.stop());
+      state.mediaStream = null;
+    }
+
+    if (state.audioCtx) {
+      state.audioCtx.close().catch(() => {});
+      state.audioCtx = null;
+    }
+
+    state.micSource = null;
+    state.dryAnalyser = null;
+    state.voiceInputGain = null;
+    state.voiceOutGain = null;
+    state.echoDryGain = null;
+    state.echoWetGain = null;
+    state.delayNode = null;
+    state.echoFilter = null;
+    state.echoFeedbackGain = null;
+    state.micMasterGain = null;
+    state.safetyCompressor = null;
+    state.pitchBuffer = null;
+    state.micActive = false;
+    state.smoothedMidi = null;
+    state.pitchHistory.fill(null);
+
+    updateMicUI(false);
+    resetPitchDisplay();
+    drawPitchCanvas();
+  }
+
+  function clearActiveVoiceNodes() {
+    state.activeOscillators.forEach((osc) => {
+      try {
+        osc.stop();
+        osc.disconnect();
+      } catch {
+        // Ignore already stopped oscillators
+      }
+    });
+    state.activeOscillators = [];
+
+    if (state.voiceInputGain) {
+      try {
+        state.voiceInputGain.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+    }
+
+    state.activeVoiceNodes.forEach((node) => {
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+    });
+    state.activeVoiceNodes = [];
+  }
+
+  function applyVoicePreset(preset) {
+    state.voicePreset = preset;
+    saveMixerPrefs();
+
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.preset === preset);
+    });
+
+    if (!state.micActive || !state.audioCtx || !state.voiceInputGain || !state.voiceOutGain) {
+      return;
+    }
+
+    const ctx = state.audioCtx;
+    const input = state.voiceInputGain;
+    const output = state.voiceOutGain;
+
+    clearActiveVoiceNodes();
+
+    if (preset === 'radio') {
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 320;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1450;
+      bp.Q.value = 1.9;
+
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = createSoftClipCurve(24);
+      shaper.oversample = '2x';
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1.7;
+
+      input.connect(hp);
+      hp.connect(bp);
+      bp.connect(shaper);
+      shaper.connect(makeup);
+      makeup.connect(output);
+
+      state.activeVoiceNodes.push(hp, bp, shaper, makeup);
+    } else if (preset === 'robot') {
+      // Ring modulation + resonant bandpass for robotic / kerokero vocal character
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1200;
+      bp.Q.value = 0.85;
+
+      const ringGain = ctx.createGain();
+      ringGain.gain.value = 0.5;
+
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 58;
+
+      const oscDepth = ctx.createGain();
+      oscDepth.gain.value = 0.5;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1.65;
+
+      osc.connect(oscDepth);
+      oscDepth.connect(ringGain.gain);
+      osc.start();
+
+      input.connect(bp);
+      bp.connect(ringGain);
+      ringGain.connect(makeup);
+      makeup.connect(output);
+
+      state.activeOscillators.push(osc);
+      state.activeVoiceNodes.push(bp, ringGain, oscDepth, makeup);
+    } else if (preset === 'bass') {
+      const lowShelf = ctx.createBiquadFilter();
+      lowShelf.type = 'lowshelf';
+      lowShelf.frequency.value = 190;
+      lowShelf.gain.value = 12;
+
+      const lowPass = ctx.createBiquadFilter();
+      lowPass.type = 'lowpass';
+      lowPass.frequency.value = 1850;
+      lowPass.Q.value = 0.7;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1.25;
+
+      input.connect(lowShelf);
+      lowShelf.connect(lowPass);
+      lowPass.connect(makeup);
+      makeup.connect(output);
+
+      state.activeVoiceNodes.push(lowShelf, lowPass, makeup);
+    } else if (preset === 'high') {
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 320;
+
+      const peak = ctx.createBiquadFilter();
+      peak.type = 'peaking';
+      peak.frequency.value = 2800;
+      peak.Q.value = 1.2;
+      peak.gain.value = 10;
+
+      const highShelf = ctx.createBiquadFilter();
+      highShelf.type = 'highshelf';
+      highShelf.frequency.value = 4400;
+      highShelf.gain.value = 7;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1.2;
+
+      input.connect(hp);
+      hp.connect(peak);
+      peak.connect(highShelf);
+      highShelf.connect(makeup);
+      makeup.connect(output);
+
+      state.activeVoiceNodes.push(hp, peak, highShelf, makeup);
+    } else {
+      // Normal: clean direct path
+      input.connect(output);
+    }
+  }
+
+  function applyEchoLevel(percent) {
+    const p = Math.max(0, Math.min(100, Number(percent) || 0));
+    state.echoLevel = p;
+    dom.echoSlider.value = String(p);
+    dom.echoValue.textContent = `${p}%`;
+    saveMixerPrefs();
+
+    if (state.audioCtx && state.echoWetGain && state.echoFeedbackGain) {
+      const now = state.audioCtx.currentTime;
+      const ratio = p / 100;
+      state.echoWetGain.gain.setTargetAtTime(ratio * 0.85, now, 0.02);
+      state.echoFeedbackGain.gain.setTargetAtTime(ratio * 0.55, now, 0.02);
+    }
+  }
+
+  function applyMicVolume(percent) {
+    const p = Math.max(0, Math.min(200, Number(percent) || 0));
+    state.micVolume = p;
+    dom.micVolumeSlider.value = String(p);
+    dom.micVolumeValue.textContent = `${p}%`;
+    saveMixerPrefs();
+
+    if (state.audioCtx && state.micMasterGain) {
+      const now = state.audioCtx.currentTime;
+      state.micMasterGain.gain.setTargetAtTime(p / 100, now, 0.02);
+    }
+  }
+
+  function applyBgmVolume(percent) {
+    const p = Math.max(0, Math.min(100, Number(percent) || 0));
+    state.bgmVolume = p;
+    dom.bgmVolumeSlider.value = String(p);
+    dom.bgmVolumeValue.textContent = `${p}%`;
+    saveMixerPrefs();
+
+    if (state.ytPlayer && typeof state.ytPlayer.setVolume === 'function') {
+      state.ytPlayer.setVolume(p);
+    }
+  }
+
+  function updateMicUI(isOn) {
+    dom.micToggleBtn.classList.toggle('btn-mic-on', isOn);
+    dom.micToggleBtn.classList.toggle('btn-mic-off', !isOn);
+    dom.micToggleBtn.textContent = isOn ? '🎙️ マイク OFF にする' : '🎙️ マイク ON にする';
+
+    dom.micStatusBadge.classList.toggle('status-on', isOn);
+    dom.micStatusBadge.classList.toggle('status-off', !isOn);
+    dom.micStatusBadge.textContent = isOn ? 'マイク ON' : 'マイク OFF';
+
+    dom.pitchOverlay.classList.toggle('hidden', isOn);
+  }
+
+  /* =========================================================================
+   * Autocorrelation Pitch Detection & Real-time Pitch Bar Canvas
+   * ========================================================================= */
+  function autoCorrelate(buf, sampleRate) {
+    const len = buf.length;
+    let sumSq = 0;
+    for (let i = 0; i < len; i++) {
+      const val = buf[i];
+      sumSq += val * val;
+    }
+    const rms = Math.sqrt(sumSq / len);
+
+    // Silence gate
+    if (rms < 0.015) {
+      return { freq: -1, rms };
+    }
+
+    // Trim edges below 20% threshold to focus on clean periodic window
+    let r1 = 0;
+    let r2 = len - 1;
+    const threshold = 0.2;
+    for (let i = 0; i < len / 2; i++) {
+      if (Math.abs(buf[i]) < threshold) {
+        r1 = i;
+        break;
+      }
+    }
+    for (let i = 1; i < len / 2; i++) {
+      if (Math.abs(buf[len - i]) < threshold) {
+        r2 = len - i;
+        break;
+      }
+    }
+
+    const trimmed = buf.slice(r1, r2);
+    const size = trimmed.length;
+    if (size < 64) {
+      return { freq: -1, rms };
+    }
+
+    const c = new Float32Array(size);
+    for (let lag = 0; lag < size; lag++) {
+      let sum = 0;
+      for (let i = 0; i < size - lag; i++) {
+        sum += trimmed[i] * trimmed[i + lag];
+      }
+      c[lag] = sum;
+    }
+
+    if (c[0] <= 0) {
+      return { freq: -1, rms };
+    }
+
+    // Skip initial downward slope from lag 0
+    let d = 0;
+    while (d < size - 1 && c[d] > c[d + 1]) {
+      d++;
+    }
+
+    // Find strongest autocorrelation peak after first dip
+    let maxVal = -1;
+    let maxPos = -1;
+    for (let i = d; i < size; i++) {
+      if (c[i] > maxVal) {
+        maxVal = c[i];
+        maxPos = i;
+      }
+    }
+
+    // Periodicity confidence check to ignore breath/noise consonants
+    if (maxPos <= 0 || maxVal / c[0] < 0.55) {
+      return { freq: -1, rms };
+    }
+
+    // Parabolic interpolation for sub-sample accuracy
+    let t0 = maxPos;
+    if (maxPos > 0 && maxPos < size - 1) {
+      const x1 = c[maxPos - 1];
+      const x2 = c[maxPos];
+      const x3 = c[maxPos + 1];
+      const a = (x1 + x3 - 2 * x2) / 2;
+      const b = (x3 - x1) / 2;
+      if (a !== 0) {
+        t0 = maxPos - b / (2 * a);
+      }
+    }
+
+    const freq = sampleRate / t0;
+    if (freq < 75 || freq > 1200) {
+      return { freq: -1, rms };
+    }
+
+    return { freq, rms };
+  }
+
+  function freqToNoteInfo(freq) {
+    const midiFloat = 69 + 12 * Math.log2(freq / 440);
+    const midiRounded = Math.round(midiFloat);
+    const cents = Math.round((midiFloat - midiRounded) * 100);
+    const noteName = NOTE_NAMES[((midiRounded % 12) + 12) % 12];
+    const octave = Math.floor(midiRounded / 12) - 1;
+    return {
+      midiFloat,
+      midiRounded,
+      cents,
+      label: `${noteName}${octave}`,
+    };
+  }
+
+  function resetPitchDisplay() {
+    dom.currentNoteDisplay.textContent = '--';
+    dom.currentFreqDisplay.textContent = '--- Hz';
+    dom.currentCentsDisplay.textContent = '±0¢';
+    dom.micLevelFill.style.width = '0%';
+  }
+
+  function startPitchLoop() {
+    const tick = () => {
+      if (!state.micActive || !state.dryAnalyser || !state.audioCtx) return;
+
+      state.dryAnalyser.getFloatTimeDomainData(state.pitchBuffer);
+      const { freq, rms } = autoCorrelate(state.pitchBuffer, state.audioCtx.sampleRate);
+
+      // Update level meter (scaled visually)
+      const levelPct = Math.min(100, Math.round(rms * 420));
+      dom.micLevelFill.style.width = `${levelPct}%`;
+
+      if (freq > 0) {
+        const info = freqToNoteInfo(freq);
+
+        // Smooth pitch slightly while snapping immediately across large jumps or silence
+        if (state.smoothedMidi === null || Math.abs(info.midiFloat - state.smoothedMidi) > 6) {
+          state.smoothedMidi = info.midiFloat;
+        } else {
+          state.smoothedMidi = state.smoothedMidi * 0.65 + info.midiFloat * 0.35;
+        }
+
+        dom.currentNoteDisplay.textContent = info.label;
+        dom.currentFreqDisplay.textContent = `${freq.toFixed(1)} Hz`;
+        const sign = info.cents > 0 ? '+' : '';
+        dom.currentCentsDisplay.textContent = `${sign}${info.cents}¢`;
+
+        state.pitchHistory.push(state.smoothedMidi);
+      } else {
+        state.smoothedMidi = null;
+        dom.currentNoteDisplay.textContent = '--';
+        dom.currentFreqDisplay.textContent = '--- Hz';
+        dom.currentCentsDisplay.textContent = '±0¢';
+
+        state.pitchHistory.push(null);
+      }
+
+      if (state.pitchHistory.length > PITCH_HISTORY_LEN) {
+        state.pitchHistory.shift();
+      }
+
+      drawPitchCanvas();
+      state.pitchRafId = requestAnimationFrame(tick);
+    };
+
+    state.pitchRafId = requestAnimationFrame(tick);
+  }
+
+  function resizePitchCanvas() {
+    const canvas = dom.pitchCanvas;
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.max(1, Math.floor(rect.width * dpr));
+    const targetH = Math.max(1, Math.floor(rect.height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+  }
+
+  function drawPitchCanvas() {
+    resizePitchCanvas();
+    const canvas = dom.pitchCanvas;
+    const ctx = canvas.getContext('2d');
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.width / dpr;
+    const h = canvas.height / dpr;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Background
+    ctx.fillStyle = '#070a12';
+    ctx.fillRect(0, 0, w, h);
+
+    const gutterLeft = 40;
+    const playheadX = w - 26;
+    const plotWidth = Math.max(40, playheadX - gutterLeft);
+    const padY = 14;
+    const plotHeight = Math.max(40, h - padY * 2);
+
+    const midiToY = (midi) => {
+      const clamped = Math.max(MIN_MIDI, Math.min(MAX_MIDI, midi));
+      const norm = (clamped - MIN_MIDI) / (MAX_MIDI - MIN_MIDI);
+      return padY + plotHeight * (1 - norm);
+    };
+
+    // Horizontal note guide lines (C3..C6)
+    ctx.font = '11px Inter, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+
+    for (let m = MIN_MIDI; m <= MAX_MIDI; m += 2) {
+      const y = midiToY(m);
+      const isOctaveC = m % 12 === 0;
+
+      ctx.strokeStyle = isOctaveC
+        ? 'rgba(0, 229, 255, 0.22)'
+        : 'rgba(148, 163, 184, 0.08)';
+      ctx.lineWidth = isOctaveC ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(gutterLeft, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+
+      if (isOctaveC || m % 12 === 7) {
+        const name = NOTE_NAMES[m % 12];
+        const oct = Math.floor(m / 12) - 1;
+        ctx.fillStyle = isOctaveC ? '#00e5ff' : '#64748b';
+        ctx.fillText(`${name}${oct}`, gutterLeft - 7, y);
+      }
+    }
+
+    // Playhead vertical line
+    ctx.strokeStyle = 'rgba(255, 46, 147, 0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(playheadX, 0);
+    ctx.lineTo(playheadX, h);
+    ctx.stroke();
+
+    // Pitch bar trajectory
+    const len = state.pitchHistory.length;
+    const stepX = plotWidth / Math.max(1, len - 1);
+
+    const grad = ctx.createLinearGradient(gutterLeft, 0, playheadX, 0);
+    grad.addColorStop(0, 'rgba(139, 92, 246, 0.25)');
+    grad.addColorStop(0.65, 'rgba(0, 229, 255, 0.85)');
+    grad.addColorStop(1, '#ff2e93');
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 6;
+    ctx.shadowColor = 'rgba(0, 229, 255, 0.55)';
+    ctx.shadowBlur = 10;
+
+    let drawingSegment = false;
+    let prevMidi = null;
+
+    ctx.beginPath();
+    for (let i = 0; i < len; i++) {
+      const midi = state.pitchHistory[i];
+      const x = gutterLeft + i * stepX;
+
+      if (midi === null) {
+        if (drawingSegment) {
+          ctx.stroke();
+          ctx.beginPath();
+          drawingSegment = false;
+        }
+        prevMidi = null;
+        continue;
+      }
+
+      const y = midiToY(midi);
+      if (!drawingSegment || (prevMidi !== null && Math.abs(midi - prevMidi) > 4.5)) {
+        if (drawingSegment) {
+          ctx.stroke();
+          ctx.beginPath();
+        }
+        ctx.moveTo(x, y);
+        drawingSegment = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+      prevMidi = midi;
+    }
+    if (drawingSegment) {
+      ctx.stroke();
+    }
+
+    // Current pitch glowing cursor dot
+    const latestMidi = state.pitchHistory[len - 1];
+    if (latestMidi !== null) {
+      const cy = midiToY(latestMidi);
+      ctx.shadowColor = '#ff2e93';
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(playheadX, cy, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  /* =========================================================================
+   * GAS Backend Integration (CORS-free text/plain POST + GET)
+   * ========================================================================= */
+  function updateGasStatusUI() {
+    if (state.gasUrl) {
+      dom.gasStatusBadge.className = 'status-pill status-gas';
+      dom.gasStatusBadge.textContent = 'GAS連携中';
+      dom.favSyncNote.textContent = 'Googleスプレッドシートと同期';
+      dom.historySyncNote.textContent = 'Googleスプレッドシートと同期';
+    } else {
+      dom.gasStatusBadge.className = 'status-pill status-local';
+      dom.gasStatusBadge.textContent = 'ローカル保存';
+      dom.favSyncNote.textContent = 'GAS未設定のためブラウザ内に保存';
+      dom.historySyncNote.textContent = 'GAS未設定のためブラウザ内に保存';
+    }
+  }
+
+  async function gasGet(action = 'list') {
+    if (!state.gasUrl) return null;
+    const sep = state.gasUrl.includes('?') ? '&' : '?';
+    const url = `${state.gasUrl}${sep}action=${encodeURIComponent(action)}&_t=${Date.now()}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+    });
+    if (!res.ok) {
+      throw new Error(`GAS GET HTTP ${res.status}`);
+    }
+    return res.json();
+  }
+
+  async function gasPost(payload) {
+    if (!state.gasUrl) return null;
+    // Use text/plain to satisfy CORS simple-request rules (avoids OPTIONS preflight in GAS)
+    const res = await fetch(state.gasUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      throw new Error(`GAS POST HTTP ${res.status}`);
+    }
+    return res.json();
+  }
+
+  async function syncFromGas(silent = false) {
+    if (!state.gasUrl) {
+      renderFavorites();
+      renderHistory();
+      return;
+    }
+
+    try {
+      const data = await gasGet('list');
+      if (data && data.status === 'ok') {
+        if (Array.isArray(data.favorites)) {
+          state.favorites = data.favorites;
+          saveJson(STORAGE_KEYS.FAVORITES, state.favorites);
+        }
+        if (Array.isArray(data.history)) {
+          state.history = data.history;
+          saveJson(STORAGE_KEYS.HISTORY, state.history);
+        }
+        renderFavorites();
+        renderHistory();
+        updateNowPlayingUI();
+        if (!silent) {
+          showToast('スプレッドシートと同期しました。', 'success');
+        }
+      } else {
+        throw new Error(data?.message || '不正なレスポンス');
+      }
+    } catch (err) {
+      console.error('GAS sync error:', err);
+      if (!silent) {
+        showToast(`GAS同期エラー: ${err.message}`, 'error');
+      }
+    }
+  }
+
+  async function toggleFavoriteSong(song) {
+    if (!song || !song.videoId) return;
+    const exists = state.favorites.some((f) => f.videoId === song.videoId);
+
+    if (exists) {
+      state.favorites = state.favorites.filter((f) => f.videoId !== song.videoId);
+      saveJson(STORAGE_KEYS.FAVORITES, state.favorites);
+      renderFavorites();
+      renderSearchResults();
+      updateNowPlayingUI();
+
+      if (state.gasUrl) {
+        try {
+          await gasPost({ action: 'removeFavorite', videoId: song.videoId });
+        } catch (err) {
+          showToast(`GAS削除エラー: ${err.message}`, 'error');
+        }
+      }
+      showToast('お気に入りから削除しました。', 'info');
+    } else {
+      const entry = {
+        videoId: song.videoId,
+        title: song.title || `YouTube動画 (${song.videoId})`,
+        channelTitle: song.channelTitle || 'YouTube',
+        thumbnail: song.thumbnail || getThumbnailUrl(song.videoId),
+        addedAt: new Date().toISOString(),
+      };
+      state.favorites.unshift(entry);
+      saveJson(STORAGE_KEYS.FAVORITES, state.favorites);
+      renderFavorites();
+      renderSearchResults();
+      updateNowPlayingUI();
+
+      if (state.gasUrl) {
+        try {
+          await gasPost({ action: 'addFavorite', song: entry });
+        } catch (err) {
+          showToast(`GAS保存エラー: ${err.message}`, 'error');
+        }
+      }
+      showToast('お気に入りに登録しました！', 'success');
+    }
+  }
+
+  async function saveCurrentToHistory() {
+    if (!state.currentSong) return;
+
+    const entry = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      videoId: state.currentSong.videoId,
+      title: state.currentSong.title,
+      channelTitle: state.currentSong.channelTitle,
+      thumbnail: state.currentSong.thumbnail,
+      sungAt: new Date().toISOString(),
+    };
+
+    state.history.unshift(entry);
+    if (state.history.length > 50) {
+      state.history = state.history.slice(0, 50);
+    }
+    saveJson(STORAGE_KEYS.HISTORY, state.history);
+    renderHistory();
+
+    if (state.gasUrl) {
+      try {
+        await gasPost({ action: 'addHistory', entry });
+        showToast('歌唱履歴をスプレッドシートに保存しました！', 'success');
+      } catch (err) {
+        showToast(`GAS履歴保存エラー: ${err.message}`, 'error');
+      }
+    } else {
+      showToast('歌唱履歴をローカルに保存しました。', 'success');
+    }
+  }
+
+  async function clearAllHistory() {
+    if (state.history.length === 0) return;
+    if (!window.confirm('歌唱履歴をすべて削除しますか？')) return;
+
+    state.history = [];
+    saveJson(STORAGE_KEYS.HISTORY, state.history);
+    renderHistory();
+
+    if (state.gasUrl) {
+      try {
+        await gasPost({ action: 'clearHistory' });
+        showToast('スプレッドシートの歌唱履歴をクリアしました。', 'info');
+      } catch (err) {
+        showToast(`GAS履歴クリアエラー: ${err.message}`, 'error');
+      }
+    } else {
+      showToast('歌唱履歴をクリアしました。', 'info');
+    }
+  }
+
+  /* =========================================================================
+   * Rendering Song Lists (Safe DOM Construction, No InnerHTML XSS)
+   * ========================================================================= */
+  function createSongItemElement(song, options) {
+    const item = document.createElement('div');
+    item.className = 'song-item';
+
+    const img = document.createElement('img');
+    img.className = 'song-thumb';
+    img.src = song.thumbnail || getThumbnailUrl(song.videoId);
+    img.alt = '';
+    img.loading = 'lazy';
+
+    const info = document.createElement('div');
+    info.className = 'song-info';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'song-title';
+    titleEl.textContent = song.title || `YouTube動画 (${song.videoId})`;
+
+    const subEl = document.createElement('div');
+    subEl.className = 'song-sub';
+    subEl.textContent = options.subText || song.channelTitle || 'YouTube';
+
+    info.appendChild(titleEl);
+    info.appendChild(subEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'song-item-actions';
+
+    const playButton = document.createElement('button');
+    playButton.type = 'button';
+    playButton.className = 'btn btn-xs btn-primary';
+    playButton.textContent = '▶ 歌う';
+    playButton.addEventListener('click', () => loadSong(song));
+    actions.appendChild(playButton);
+
+    if (options.showFavoriteToggle) {
+      const isFav = state.favorites.some((f) => f.videoId === song.videoId);
+      const favBtn = document.createElement('button');
+      favBtn.type = 'button';
+      favBtn.className = `btn btn-xs btn-outline${isFav ? ' favorited' : ''}`;
+      favBtn.textContent = isFav ? '★' : '☆';
+      favBtn.title = isFav ? 'お気に入り解除' : 'お気に入り登録';
+      favBtn.addEventListener('click', () => toggleFavoriteSong(song));
+      actions.appendChild(favBtn);
+    }
+
+    if (options.showRemoveFavorite) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-xs btn-danger-outline';
+      delBtn.textContent = '削除';
+      delBtn.addEventListener('click', () => toggleFavoriteSong(song));
+      actions.appendChild(delBtn);
+    }
+
+    item.appendChild(img);
+    item.appendChild(info);
+    item.appendChild(actions);
+    return item;
+  }
+
+  function renderSearchResults() {
+    dom.searchResultsList.innerHTML = '';
+    if (state.searchResults.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-msg';
+      empty.textContent =
+        '検索キーワードを入力して「検索」ボタンを押してください。（ボタン押下時のみAPIを実行します）';
+      dom.searchResultsList.appendChild(empty);
+      return;
+    }
+
+    state.searchResults.forEach((song) => {
+      dom.searchResultsList.appendChild(
+        createSongItemElement(song, {
+          subText: song.channelTitle,
+          showFavoriteToggle: true,
+        })
+      );
+    });
+  }
+
+  function renderFavorites() {
+    dom.favCountBadge.textContent = String(state.favorites.length);
+    dom.favoritesList.innerHTML = '';
+
+    if (state.favorites.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-msg';
+      empty.textContent = 'お気に入り登録された曲はまだありません';
+      dom.favoritesList.appendChild(empty);
+      return;
+    }
+
+    state.favorites.forEach((song) => {
+      const dateStr = formatTimestamp(song.addedAt);
+      const subText = dateStr ? `${song.channelTitle} • 登録 ${dateStr}` : song.channelTitle;
+      dom.favoritesList.appendChild(
+        createSongItemElement(song, {
+          subText,
+          showRemoveFavorite: true,
+        })
+      );
+    });
+  }
+
+  function renderHistory() {
+    dom.historyCountBadge.textContent = String(state.history.length);
+    dom.historyList.innerHTML = '';
+
+    if (state.history.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-msg';
+      empty.textContent = '歌唱履歴はまだありません';
+      dom.historyList.appendChild(empty);
+      return;
+    }
+
+    state.history.forEach((entry) => {
+      const dateStr = formatTimestamp(entry.sungAt);
+      const subText = dateStr ? `${dateStr} • ${entry.channelTitle}` : entry.channelTitle;
+      dom.historyList.appendChild(
+        createSongItemElement(entry, {
+          subText,
+          showFavoriteToggle: true,
+        })
+      );
+    });
+  }
+
+  /* =========================================================================
+   * Settings Modal & Mixer Preferences
+   * ========================================================================= */
+  function saveMixerPrefs() {
+    saveJson(STORAGE_KEYS.MIXER, {
+      bgmVolume: state.bgmVolume,
+      micVolume: state.micVolume,
+      echoLevel: state.echoLevel,
+      voicePreset: state.voicePreset,
+    });
+  }
+
+  function restoreMixerPrefs() {
+    const prefs = loadJson(STORAGE_KEYS.MIXER, null);
+    if (!prefs) return;
+    if (typeof prefs.bgmVolume === 'number') applyBgmVolume(prefs.bgmVolume);
+    if (typeof prefs.micVolume === 'number') applyMicVolume(prefs.micVolume);
+    if (typeof prefs.echoLevel === 'number') applyEchoLevel(prefs.echoLevel);
+    if (typeof prefs.voicePreset === 'string') applyVoicePreset(prefs.voicePreset);
+  }
+
+  function openSettingsModal() {
+    dom.ytApiKeyInput.value = state.ytApiKey;
+    dom.gasUrlInput.value = state.gasUrl;
+    dom.gasTestResult.textContent = '';
+    dom.settingsModal.hidden = false;
+  }
+
+  function closeSettingsModal() {
+    dom.settingsModal.hidden = true;
+    dom.ytApiKeyInput.type = 'password';
+    dom.toggleApiKeyVisBtn.textContent = '表示';
+  }
+
+  function handleSaveSettings(event) {
+    event.preventDefault();
+    const apiKey = dom.ytApiKeyInput.value.trim();
+    const gasUrl = dom.gasUrlInput.value.trim();
+
+    state.ytApiKey = apiKey;
+    state.gasUrl = gasUrl;
+
+    if (apiKey) {
+      localStorage.setItem(STORAGE_KEYS.YT_API_KEY, apiKey);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.YT_API_KEY);
+    }
+
+    if (gasUrl) {
+      localStorage.setItem(STORAGE_KEYS.GAS_URL, gasUrl);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.GAS_URL);
+    }
+
+    updateGasStatusUI();
+    closeSettingsModal();
+    showToast('設定を localStorage に保存しました。', 'success');
+
+    if (state.gasUrl) {
+      syncFromGas(false);
+    }
+  }
+
+  function handleClearSettings() {
+    if (!window.confirm('保存されているAPIキーとGAS URLを削除しますか？')) return;
+    state.ytApiKey = '';
+    state.gasUrl = '';
+    localStorage.removeItem(STORAGE_KEYS.YT_API_KEY);
+    localStorage.removeItem(STORAGE_KEYS.GAS_URL);
+    dom.ytApiKeyInput.value = '';
+    dom.gasUrlInput.value = '';
+    dom.gasTestResult.textContent = '';
+    updateGasStatusUI();
+    showToast('API・GAS設定をリセットしました。', 'info');
+  }
+
+  async function handleTestGasConnection() {
+    const testUrl = dom.gasUrlInput.value.trim();
+    if (!testUrl) {
+      dom.gasTestResult.textContent = 'GAS Webアプリ URLを入力してください。';
+      return;
+    }
+
+    dom.gasTestResult.textContent = '接続確認中...';
+    try {
+      const sep = testUrl.includes('?') ? '&' : '?';
+      const res = await fetch(`${testUrl}${sep}action=list&_t=${Date.now()}`, {
+        method: 'GET',
+        redirect: 'follow',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data && data.status === 'ok') {
+        const favLen = Array.isArray(data.favorites) ? data.favorites.length : 0;
+        const histLen = Array.isArray(data.history) ? data.history.length : 0;
+        dom.gasTestResult.textContent = `接続成功！（お気に入り ${favLen}件 / 履歴 ${histLen}件）`;
+      } else {
+        throw new Error(data?.message || '応答フォーマットが不正です');
+      }
+    } catch (err) {
+      dom.gasTestResult.textContent = `接続失敗: ${err.message}`;
+    }
+  }
+
+  /* =========================================================================
+   * Event Binding & Bootstrap
+   * ========================================================================= */
+  function bindEvents() {
+    // Player Transport & Song Actions
+    dom.playBtn.addEventListener('click', () => {
+      if (state.ytPlayer && typeof state.ytPlayer.playVideo === 'function') {
+        state.ytPlayer.playVideo();
+      }
+    });
+
+    dom.pauseBtn.addEventListener('click', () => {
+      if (state.ytPlayer && typeof state.ytPlayer.pauseVideo === 'function') {
+        state.ytPlayer.pauseVideo();
+      }
+    });
+
+    dom.rewindBtn.addEventListener('click', () => {
+      if (state.ytPlayer && typeof state.ytPlayer.seekTo === 'function') {
+        state.ytPlayer.seekTo(0, true);
+        state.ytPlayer.playVideo();
+      }
+    });
+
+    dom.favoriteCurrentBtn.addEventListener('click', () => {
+      if (state.currentSong) {
+        toggleFavoriteSong(state.currentSong);
+      }
+    });
+
+    dom.saveHistoryBtn.addEventListener('click', saveCurrentToHistory);
+
+    // Microphone & Mixer
+    dom.micToggleBtn.addEventListener('click', () => {
+      if (state.micActive) {
+        stopMicrophone();
+        showToast('マイクをOFFにしました。', 'info');
+      } else {
+        startMicrophone();
+      }
+    });
+
+    dom.bgmVolumeSlider.addEventListener('input', (e) => {
+      applyBgmVolume(e.target.value);
+    });
+
+    dom.micVolumeSlider.addEventListener('input', (e) => {
+      applyMicVolume(e.target.value);
+    });
+
+    dom.echoSlider.addEventListener('input', (e) => {
+      applyEchoLevel(e.target.value);
+    });
+
+    dom.voicePresetGroup.addEventListener('click', (e) => {
+      const btn = e.target.closest('.preset-btn');
+      if (!btn || !btn.dataset.preset) return;
+      applyVoicePreset(btn.dataset.preset);
+    });
+
+    // Tabs
+    dom.tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetTab = btn.dataset.tab;
+        dom.tabBtns.forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-selected', String(active));
+        });
+        dom.tabPanels.forEach((panel) => {
+          panel.classList.toggle('active', panel.id === `tab-${targetTab}`);
+        });
+      });
+    });
+
+    // Search & Direct URL
+    dom.directUrlForm.addEventListener('submit', handleDirectUrlSubmit);
+    dom.searchForm.addEventListener('submit', handleSearchSubmit);
+
+    // GAS Sync & History Actions
+    dom.refreshGasBtn1.addEventListener('click', () => syncFromGas(false));
+    dom.refreshGasBtn2.addEventListener('click', () => syncFromGas(false));
+    dom.clearHistoryBtn.addEventListener('click', clearAllHistory);
+
+    // Settings Modal
+    dom.openSettingsBtn.addEventListener('click', openSettingsModal);
+    dom.closeSettingsBtn.addEventListener('click', closeSettingsModal);
+    dom.cancelSettingsBtn.addEventListener('click', closeSettingsModal);
+    dom.settingsForm.addEventListener('submit', handleSaveSettings);
+    dom.clearSettingsBtn.addEventListener('click', handleClearSettings);
+    dom.testGasBtn.addEventListener('click', handleTestGasConnection);
+
+    dom.toggleApiKeyVisBtn.addEventListener('click', () => {
+      const isHidden = dom.ytApiKeyInput.type === 'password';
+      dom.ytApiKeyInput.type = isHidden ? 'text' : 'password';
+      dom.toggleApiKeyVisBtn.textContent = isHidden ? '隠す' : '表示';
+    });
+
+    dom.settingsModal.addEventListener('click', (e) => {
+      if (e.target === dom.settingsModal) {
+        closeSettingsModal();
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      drawPitchCanvas();
+    });
+  }
+
+  function init() {
+    restoreMixerPrefs();
+    updateQuotaUI();
+    updateGasStatusUI();
+    updateMicUI(false);
+    renderFavorites();
+    renderHistory();
+    drawPitchCanvas();
+    bindEvents();
+    initYouTubeIframeAPI();
+
+    if (state.gasUrl) {
+      syncFromGas(true);
+    }
+  }
+
+  init();
+})();
