@@ -18,6 +18,15 @@
   const MAX_MIDI = 84; // C6 (~1046.50 Hz)
   const PITCH_HISTORY_LEN = 220;
 
+  const EQ_PRESETS = {
+    flat:    { label: 'フラット',  low:  0, mid:  0, high:  0 },
+    vocal:   { label: 'ボーカル',  low: -2, mid:  4, high:  3 },
+    warm:    { label: 'ウォーム',  low:  5, mid: -1, high: -3 },
+    bright:  { label: 'ブライト',  low: -3, mid:  2, high:  6 },
+    karaoke: { label: 'カラオケ',  low:  2, mid:  5, high:  4 },
+    bass:    { label: 'バス強調',  low:  8, mid: -2, high: -2 },
+  };
+
   /* =========================================================================
    * Application State
    * ========================================================================= */
@@ -33,6 +42,8 @@
     bgmVolume: 80,
     micVolume: 100,
     echoLevel: 35,
+    echoDelay: 240,
+    echoFeedback: 35,
     voicePreset: 'normal',
     lowLatencyMode: false,
     monitorEnabled: true,
@@ -69,6 +80,7 @@
     reverbNode: null,
     reverbWetGain: null,
     reverbLevel: 0,
+    reverbDecay: 2.0,
 
     // Noise Gate
     noiseGateEnabled: false,
@@ -129,6 +141,10 @@
     micVolumeValue: document.getElementById('micVolumeValue'),
     echoSlider: document.getElementById('echoSlider'),
     echoValue: document.getElementById('echoValue'),
+    echoDelaySlider: document.getElementById('echoDelaySlider'),
+    echoDelayValue: document.getElementById('echoDelayValue'),
+    echoFeedbackSlider: document.getElementById('echoFeedbackSlider'),
+    echoFeedbackValue: document.getElementById('echoFeedbackValue'),
     voicePresetGroup: document.getElementById('voicePresetGroup'),
 
     // Tabs & Lists
@@ -168,6 +184,8 @@
     recToggleBtn: document.getElementById('recToggleBtn'),
     reverbSlider: document.getElementById('reverbSlider'),
     reverbValue: document.getElementById('reverbValue'),
+    reverbDecaySlider: document.getElementById('reverbDecaySlider'),
+    reverbDecayValue: document.getElementById('reverbDecayValue'),
     noiseGateToggle: document.getElementById('noiseGateToggle'),
     eqLowSlider: document.getElementById('eqLowSlider'),
     eqLowValue: document.getElementById('eqLowValue'),
@@ -636,7 +654,7 @@
       echoDry.gain.value = 1.0;
 
       const delayNode = ctx.createDelay(1.0);
-      delayNode.delayTime.value = 0.24;
+      delayNode.delayTime.value = state.echoDelay / 1000;
 
       const echoFilter = ctx.createBiquadFilter();
       echoFilter.type = 'lowpass';
@@ -648,7 +666,7 @@
       // Reverb (ConvolverNode with synthesized impulse response)
       const reverbConv = ctx.createConvolver();
       try {
-        reverbConv.buffer = createReverbImpulse(ctx, 2.5, 2.0);
+        reverbConv.buffer = createReverbImpulse(ctx, state.reverbDecay, state.reverbDecay * 0.8);
       } catch (reverbErr) {
         console.warn('Reverb impulse generation failed, reverb disabled:', reverbErr);
       }
@@ -735,6 +753,9 @@
       // Apply current mixer parameters
       applyVoicePreset(state.voicePreset);
       applyEchoLevel(state.echoLevel);
+      applyEchoFeedback(state.echoFeedback);
+      applyEchoDelay(state.echoDelay);
+      applyReverbDecay(state.reverbDecay);
       applyMicVolume(state.micVolume);
 
       updateMicUI(true);
@@ -978,11 +999,31 @@
     dom.echoValue.textContent = `${p}%`;
     saveMixerPrefs();
 
-    if (state.audioCtx && state.echoWetGain && state.echoFeedbackGain) {
+    if (state.audioCtx && state.echoWetGain) {
       const now = state.audioCtx.currentTime;
-      const ratio = p / 100;
-      state.echoWetGain.gain.setTargetAtTime(ratio * 0.85, now, 0.02);
-      state.echoFeedbackGain.gain.setTargetAtTime(ratio * 0.55, now, 0.02);
+      state.echoWetGain.gain.setTargetAtTime(p / 100 * 0.85, now, 0.02);
+    }
+  }
+
+  function applyEchoDelay(ms) {
+    const v = Math.max(50, Math.min(500, Number(ms) || 240));
+    state.echoDelay = v;
+    dom.echoDelaySlider.value = String(v);
+    dom.echoDelayValue.textContent = `${v}ms`;
+    saveMixerPrefs();
+    if (state.audioCtx && state.delayNode) {
+      state.delayNode.delayTime.setTargetAtTime(v / 1000, state.audioCtx.currentTime, 0.02);
+    }
+  }
+
+  function applyEchoFeedback(percent) {
+    const p = Math.max(0, Math.min(80, Number(percent) || 0));
+    state.echoFeedback = p;
+    dom.echoFeedbackSlider.value = String(p);
+    dom.echoFeedbackValue.textContent = `${p}%`;
+    saveMixerPrefs();
+    if (state.audioCtx && state.echoFeedbackGain) {
+      state.echoFeedbackGain.gain.setTargetAtTime(p / 100, state.audioCtx.currentTime, 0.02);
     }
   }
 
@@ -1042,6 +1083,32 @@
     if (state.audioCtx && state.reverbWetGain) {
       state.reverbWetGain.gain.setTargetAtTime(p / 100 * 0.75, state.audioCtx.currentTime, 0.02);
     }
+  }
+
+  function applyReverbDecay(seconds) {
+    const v = Math.max(0.5, Math.min(4.0, Number(seconds) || 2.0));
+    state.reverbDecay = v;
+    dom.reverbDecaySlider.value = String(v);
+    dom.reverbDecayValue.textContent = `${v.toFixed(1)}s`;
+    saveMixerPrefs();
+    if (state.audioCtx && state.reverbNode) {
+      try {
+        state.reverbNode.buffer = createReverbImpulse(state.audioCtx, v, v * 0.8);
+      } catch (e) {
+        console.warn('Reverb re-generation failed:', e);
+      }
+    }
+  }
+
+  function applyEQPreset(presetKey) {
+    const preset = EQ_PRESETS[presetKey];
+    if (!preset) return;
+    applyEQ('low', preset.low);
+    applyEQ('mid', preset.mid);
+    applyEQ('high', preset.high);
+    document.querySelectorAll('.eq-preset-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.eqPreset === presetKey);
+    });
   }
 
   function applyEQ(band, db) {
@@ -1782,11 +1849,14 @@
    * ========================================================================= */
   function saveMixerPrefs() {
     saveJson(STORAGE_KEYS.MIXER, {
-      prefsVersion: 3,
+      prefsVersion: 4,
       bgmVolume: state.bgmVolume,
       micVolume: state.micVolume,
       echoLevel: state.echoLevel,
+      echoDelay: state.echoDelay,
+      echoFeedback: state.echoFeedback,
       reverbLevel: state.reverbLevel,
+      reverbDecay: state.reverbDecay,
       voicePreset: state.voicePreset,
       lowLatencyMode: state.lowLatencyMode,
       monitorEnabled: state.monitorEnabled,
@@ -1823,7 +1893,10 @@
     if (typeof prefs.bgmVolume === 'number') applyBgmVolume(prefs.bgmVolume);
     if (typeof prefs.micVolume === 'number') applyMicVolume(prefs.micVolume);
     if (typeof prefs.echoLevel === 'number') applyEchoLevel(prefs.echoLevel);
+    if (typeof prefs.echoDelay === 'number') applyEchoDelay(prefs.echoDelay);
+    if (typeof prefs.echoFeedback === 'number') applyEchoFeedback(prefs.echoFeedback);
     if (typeof prefs.reverbLevel === 'number') applyReverbLevel(prefs.reverbLevel);
+    if (typeof prefs.reverbDecay === 'number') applyReverbDecay(prefs.reverbDecay);
     if (typeof prefs.voicePreset === 'string') applyVoicePreset(prefs.voicePreset);
     if (typeof prefs.eqLow === 'number') applyEQ('low', prefs.eqLow);
     if (typeof prefs.eqMid === 'number') applyEQ('mid', prefs.eqMid);
@@ -1997,6 +2070,18 @@
     dom.eqLowSlider.addEventListener('input', (e) => applyEQ('low', e.target.value));
     dom.eqMidSlider.addEventListener('input', (e) => applyEQ('mid', e.target.value));
     dom.eqHighSlider.addEventListener('input', (e) => applyEQ('high', e.target.value));
+
+    // EQ presets
+    document.querySelectorAll('.eq-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => applyEQPreset(btn.dataset.eqPreset));
+    });
+
+    // Echo detail sliders
+    dom.echoDelaySlider.addEventListener('input', (e) => applyEchoDelay(e.target.value));
+    dom.echoFeedbackSlider.addEventListener('input', (e) => applyEchoFeedback(e.target.value));
+
+    // Reverb decay slider
+    dom.reverbDecaySlider.addEventListener('input', (e) => applyReverbDecay(e.target.value));
 
     // Recording button
     dom.recToggleBtn.addEventListener('click', () => {

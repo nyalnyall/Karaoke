@@ -1144,3 +1144,34 @@ input {
   flex-direction: column;
   gap: 10px;
 }
+
+/* EQ preset grid */
+.eq-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.eq-preset-btn {
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.eq-preset-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.eq-preset-btn.active {
+  background: linear-gradient(135deg, rgba(0,229,255,0.18), rgba(139,92,246,0.22));
+  border-color: var(--cyan);
+  color: #fff;
+}
