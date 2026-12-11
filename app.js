@@ -541,9 +541,9 @@
       return;
     }
 
-    const baseMs = (state.audioCtx.baseLatency || 0) * 1000;
-    const outMs = (state.audioCtx.outputLatency || 0) * 1000;
-    const totalMs = Math.round(baseMs + outMs);
+    const baseMs  = Math.round((state.audioCtx.baseLatency  || 0) * 1000);
+    const outMs   = Math.round((state.audioCtx.outputLatency || 0) * 1000);
+    const totalMs = baseMs + outMs;
 
     if (totalMs <= 0) {
       dom.audioLatencyBadge.className = 'latency-badge good';
@@ -556,7 +556,12 @@
     else if (totalMs > 25) levelClass = 'warn';
 
     dom.audioLatencyBadge.className = `latency-badge ${levelClass}`;
-    dom.audioLatencyBadge.textContent = `出力遅延: 約${totalMs}ms`;
+    // baseLatency(=入力バッファ) と outputLatency を両方表示
+    if (outMs > 0) {
+      dom.audioLatencyBadge.textContent = `出力遅延: 約${totalMs}ms (buf:${baseMs}+out:${outMs})`;
+    } else {
+      dom.audioLatencyBadge.textContent = `出力遅延: 約${totalMs}ms`;
+    }
   }
 
   async function startMicrophone() {
@@ -594,10 +599,18 @@
       }
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioCtx({ latencyHint: 'interactive' });
+      // 超低遅延モード: latencyHint=0 でブラウザに最小バッファを要求（Chrome有効、他は無視）
+      // 標準モード: 'interactive' より小さい 0.02 秒ヒントで中間的な低遅延を狙う
+      const latencyHint = state.lowLatencyMode ? 0 : 0.02;
+      const ctx = new AudioCtx({ latencyHint, sampleRate: 48000 });
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
+      console.info(
+        `AudioContext: sampleRate=${ctx.sampleRate}Hz` +
+        ` baseLatency=${ctx.baseLatency != null ? Math.round(ctx.baseLatency * 1000) : '?'}ms` +
+        ` outputLatency=${ctx.outputLatency != null ? Math.round(ctx.outputLatency * 1000) : '?'}ms`
+      );
 
       const source = ctx.createMediaStreamSource(stream);
 
@@ -2054,11 +2067,39 @@
 
   function init() {
     // ビルドバージョンをフッターに表示
+    // GitHub Pages上ではAPIから最新コミットを取得、ローカルはmetaタグの値を使用
     const buildMeta = document.querySelector('meta[name="build-version"]');
-    const buildVersion = buildMeta ? buildMeta.getAttribute('content') : 'dev';
+    const metaVersion = buildMeta ? buildMeta.getAttribute('content') : 'dev';
     const footer = document.getElementById('buildFooter');
-    if (footer) {
-      footer.textContent = `build: ${buildVersion}`;
+
+    function showBuildVersion(text) {
+      if (footer) footer.textContent = `build: ${text}`;
+    }
+
+    showBuildVersion(metaVersion);
+
+    // GitHub Pages の場合は GitHub API で最新コミットハッシュを取得
+    const ghPagesMatch = window.location.hostname.match(/^([^.]+)\.github\.io$/);
+    if (ghPagesMatch) {
+      const owner = ghPagesMatch[1];
+      // パス先頭セグメントをリポジトリ名と推定
+      const repo = window.location.pathname.split('/').filter(Boolean)[0] || '';
+      if (repo) {
+        fetch(`https://api.github.com/repos/${owner}/${repo}/commits/HEAD`, {
+          headers: { Accept: 'application/vnd.github.v3+json' },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data && data.sha) {
+              const short = data.sha.slice(0, 7);
+              const date = data.commit && data.commit.committer
+                ? data.commit.committer.date.slice(0, 16).replace('T', ' ')
+                : '';
+              showBuildVersion(`${short}${date ? ' (' + date + ')' : ''}`);
+            }
+          })
+          .catch(() => {}); // API失敗時はmetaタグの値のまま
+      }
     }
 
     restoreMixerPrefs();
