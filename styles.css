@@ -476,6 +476,25 @@ input {
   padding-left: 23px;
 }
 
+.mixer-level-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.mixer-level-label {
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.mixer-level-wrap {
+  flex: 1;
+  width: auto;
+}
+
 .sliders-stack {
   display: flex;
   flex-direction: column;

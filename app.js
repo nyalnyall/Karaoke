@@ -34,7 +34,7 @@
     micVolume: 100,
     echoLevel: 35,
     voicePreset: 'normal',
-    lowLatencyMode: true,
+    lowLatencyMode: false,
     monitorEnabled: true,
 
     // YouTube IFrame API
@@ -98,6 +98,7 @@
     lowLatencyToggle: document.getElementById('lowLatencyToggle'),
     monitorToggle: document.getElementById('monitorToggle'),
     audioLatencyBadge: document.getElementById('audioLatencyBadge'),
+    mixerLevelFill: document.getElementById('mixerLevelFill'),
     bgmVolumeSlider: document.getElementById('bgmVolumeSlider'),
     bgmVolumeValue: document.getElementById('bgmVolumeValue'),
     micVolumeSlider: document.getElementById('micVolumeSlider'),
@@ -481,7 +482,7 @@
   }
 
   function createZeroLatencyLimiterCurve() {
-    const nSamples = 8192;
+    const nSamples = 8193;
     const curve = new Float32Array(nSamples);
     const threshold = 0.85;
     for (let i = 0; i < nSamples; i++) {
@@ -530,31 +531,35 @@
     }
 
     try {
-      const audioConstraints = state.lowLatencyMode
-        ? {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-            latency: 0,
-            channelCount: 1,
-          }
-        : {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: false,
-          };
+      const standardConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false,
+      };
+      const lowLatencyConstraints = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      };
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: audioConstraints,
-      });
+      let stream;
+      if (state.lowLatencyMode) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: lowLatencyConstraints });
+        } catch (constraintErr) {
+          console.warn('Low-latency constraints failed, falling back to standard:', constraintErr);
+          state.lowLatencyMode = false;
+          dom.lowLatencyToggle.checked = false;
+          saveMixerPrefs();
+          stream = await navigator.mediaDevices.getUserMedia({ audio: standardConstraints });
+          showToast('お使いのマイクは超低遅延設定に非対応のため、標準設定で起動しました。', 'info');
+        }
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: standardConstraints });
+      }
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      let ctx;
-      try {
-        ctx = new AudioCtx({ latencyHint: 0 });
-      } catch {
-        ctx = new AudioCtx({ latencyHint: 'interactive' });
-      }
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
@@ -734,6 +739,11 @@
     const output = state.voiceOutGain;
 
     clearActiveVoiceNodes();
+
+    // Re-connect source → voiceInputGain after clearActiveVoiceNodes() severed it
+    if (state.micSource && state.voiceInputGain) {
+      state.micSource.connect(state.voiceInputGain);
+    }
 
     if (preset === 'radio') {
       const hp = ctx.createBiquadFilter();
@@ -1031,6 +1041,7 @@
     dom.currentFreqDisplay.textContent = '--- Hz';
     dom.currentCentsDisplay.textContent = '±0¢';
     dom.micLevelFill.style.width = '0%';
+    dom.mixerLevelFill.style.width = '0%';
   }
 
   function startPitchLoop() {
@@ -1043,6 +1054,7 @@
       // Update level meter (scaled visually)
       const levelPct = Math.min(100, Math.round(rms * 420));
       dom.micLevelFill.style.width = `${levelPct}%`;
+      dom.mixerLevelFill.style.width = `${levelPct}%`;
 
       if (freq > 0) {
         const info = freqToNoteInfo(freq);
@@ -1536,6 +1548,7 @@
    * ========================================================================= */
   function saveMixerPrefs() {
     saveJson(STORAGE_KEYS.MIXER, {
+      prefsVersion: 2,
       bgmVolume: state.bgmVolume,
       micVolume: state.micVolume,
       echoLevel: state.echoLevel,
@@ -1552,10 +1565,13 @@
       dom.monitorToggle.checked = state.monitorEnabled;
       return;
     }
-    if (typeof prefs.lowLatencyMode === 'boolean') {
+    if (prefs.prefsVersion >= 2 && typeof prefs.lowLatencyMode === 'boolean') {
       state.lowLatencyMode = prefs.lowLatencyMode;
-      dom.lowLatencyToggle.checked = prefs.lowLatencyMode;
+    } else {
+      state.lowLatencyMode = false;
     }
+    dom.lowLatencyToggle.checked = state.lowLatencyMode;
+
     if (typeof prefs.monitorEnabled === 'boolean') {
       state.monitorEnabled = prefs.monitorEnabled;
       dom.monitorToggle.checked = prefs.monitorEnabled;

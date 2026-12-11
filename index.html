@@ -140,10 +140,10 @@
 
             <div class="toggle-row">
               <label class="toggle-label" for="lowLatencyToggle">
-                <input id="lowLatencyToggle" type="checkbox" checked />
+                <input id="lowLatencyToggle" type="checkbox" />
                 <span>超低遅延モード（AEC・ノイズ抑制OFF）</span>
               </label>
-              <span class="toggle-hint">イヤホン使用時はONで大幅遅延削減</span>
+              <span class="toggle-hint">有線イヤホン時に遅延を削減（※一部マイクでは音が入らない場合あり）</span>
             </div>
 
             <div class="toggle-row">
@@ -151,7 +151,14 @@
                 <input id="monitorToggle" type="checkbox" checked />
                 <span>自分の声モニター（イヤホンへの返し）</span>
               </label>
-              <span class="toggle-hint">Bluetooth等で遅れる場合はOFF推奨（音程バーは継続）</span>
+              <span class="toggle-hint">遅延が気になるときはOFF推奨（音程バー判定は継続）</span>
+            </div>
+
+            <div class="mixer-level-row">
+              <span class="mixer-level-label">マイク入力検知</span>
+              <div class="level-meter-wrap mixer-level-wrap" title="マイク入力レベル">
+                <div id="mixerLevelFill" class="level-meter-fill"></div>
+              </div>
             </div>
           </div>
 
