@@ -34,6 +34,8 @@
     micVolume: 100,
     echoLevel: 35,
     voicePreset: 'normal',
+    lowLatencyMode: true,
+    monitorEnabled: true,
 
     // YouTube IFrame API
     ytApiReady: false,
@@ -54,13 +56,14 @@
     echoFilter: null,
     echoFeedbackGain: null,
     micMasterGain: null,
-    safetyCompressor: null,
+    safetyLimiter: null,
     activeVoiceNodes: [],
     activeOscillators: [],
 
     // Pitch Detection & Canvas
     pitchRafId: null,
     pitchBuffer: null,
+    corrBuffer: null,
     pitchHistory: new Array(PITCH_HISTORY_LEN).fill(null),
     smoothedMidi: null,
   };
@@ -92,6 +95,9 @@
 
     // Mixer
     micToggleBtn: document.getElementById('micToggleBtn'),
+    lowLatencyToggle: document.getElementById('lowLatencyToggle'),
+    monitorToggle: document.getElementById('monitorToggle'),
+    audioLatencyBadge: document.getElementById('audioLatencyBadge'),
     bgmVolumeSlider: document.getElementById('bgmVolumeSlider'),
     bgmVolumeValue: document.getElementById('bgmVolumeValue'),
     micVolumeSlider: document.getElementById('micVolumeSlider'),
@@ -474,6 +480,49 @@
     return curve;
   }
 
+  function createZeroLatencyLimiterCurve() {
+    const nSamples = 8192;
+    const curve = new Float32Array(nSamples);
+    const threshold = 0.85;
+    for (let i = 0; i < nSamples; i++) {
+      const x = (i * 2) / (nSamples - 1) - 1;
+      const absX = Math.abs(x);
+      if (absX <= threshold) {
+        curve[i] = x;
+      } else {
+        const excess = (absX - threshold) / (1 - threshold);
+        const compressed = threshold + (1 - threshold) * Math.tanh(excess);
+        curve[i] = Math.sign(x) * compressed;
+      }
+    }
+    return curve;
+  }
+
+  function updateLatencyBadge() {
+    if (!state.micActive || !state.audioCtx) {
+      dom.audioLatencyBadge.className = 'latency-badge';
+      dom.audioLatencyBadge.textContent = '遅延: 待機中';
+      return;
+    }
+
+    const baseMs = (state.audioCtx.baseLatency || 0) * 1000;
+    const outMs = (state.audioCtx.outputLatency || 0) * 1000;
+    const totalMs = Math.round(baseMs + outMs);
+
+    if (totalMs <= 0) {
+      dom.audioLatencyBadge.className = 'latency-badge good';
+      dom.audioLatencyBadge.textContent = state.lowLatencyMode ? '超低遅延モード' : '標準モード';
+      return;
+    }
+
+    let levelClass = 'good';
+    if (totalMs > 50) levelClass = 'high';
+    else if (totalMs > 25) levelClass = 'warn';
+
+    dom.audioLatencyBadge.className = `latency-badge ${levelClass}`;
+    dom.audioLatencyBadge.textContent = `出力遅延: 約${totalMs}ms`;
+  }
+
   async function startMicrophone() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showToast('このブラウザまたは環境(HTTPS必須)ではマイク入力を利用できません。', 'error');
@@ -481,16 +530,31 @@
     }
 
     try {
+      const audioConstraints = state.lowLatencyMode
+        ? {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            latency: 0,
+            channelCount: 1,
+          }
+        : {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: false,
+          };
+
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: false,
-        },
+        audio: audioConstraints,
       });
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioCtx({ latencyHint: 'interactive' });
+      let ctx;
+      try {
+        ctx = new AudioCtx({ latencyHint: 0 });
+      } catch {
+        ctx = new AudioCtx({ latencyHint: 'interactive' });
+      }
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
@@ -513,7 +577,7 @@
       echoDry.gain.value = 1.0;
 
       const delayNode = ctx.createDelay(1.0);
-      delayNode.delayTime.value = 0.28;
+      delayNode.delayTime.value = 0.24;
 
       const echoFilter = ctx.createBiquadFilter();
       echoFilter.type = 'lowpass';
@@ -522,14 +586,11 @@
       const echoFeedback = ctx.createGain();
       const echoWet = ctx.createGain();
 
-      // Master vocal gain & safety limiter
+      // Master vocal gain & zero-latency soft limiter (replaces lookahead DynamicsCompressorNode)
       const micMaster = ctx.createGain();
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -10;
-      compressor.knee.value = 12;
-      compressor.ratio.value = 8;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.15;
+      const limiter = ctx.createWaveShaper();
+      limiter.curve = createZeroLatencyLimiterCurve();
+      limiter.oversample = 'none';
 
       // Wire echo & master chain
       voiceOut.connect(echoDry);
@@ -543,8 +604,8 @@
       echoFilter.connect(echoFeedback);
       echoFeedback.connect(delayNode);
 
-      micMaster.connect(compressor);
-      compressor.connect(ctx.destination);
+      micMaster.connect(limiter);
+      limiter.connect(ctx.destination);
 
       // Store audio graph references
       state.mediaStream = stream;
@@ -559,8 +620,9 @@
       state.echoFeedbackGain = echoFeedback;
       state.echoWetGain = echoWet;
       state.micMasterGain = micMaster;
-      state.safetyCompressor = compressor;
+      state.safetyLimiter = limiter;
       state.pitchBuffer = new Float32Array(analyser.fftSize);
+      state.corrBuffer = new Float32Array(analyser.fftSize);
       state.micActive = true;
 
       // Apply current mixer parameters
@@ -569,6 +631,7 @@
       applyMicVolume(state.micVolume);
 
       updateMicUI(true);
+      updateLatencyBadge();
       startPitchLoop();
       showToast('マイクをONにしました。ハウリング防止のためイヤホンをご使用ください。', 'success');
     } catch (err) {
@@ -612,13 +675,15 @@
     state.echoFilter = null;
     state.echoFeedbackGain = null;
     state.micMasterGain = null;
-    state.safetyCompressor = null;
+    state.safetyLimiter = null;
     state.pitchBuffer = null;
+    state.corrBuffer = null;
     state.micActive = false;
     state.smoothedMidi = null;
     state.pitchHistory.fill(null);
 
     updateMicUI(false);
+    updateLatencyBadge();
     resetPitchDisplay();
     drawPitchCanvas();
   }
@@ -796,12 +861,30 @@
     const p = Math.max(0, Math.min(200, Number(percent) || 0));
     state.micVolume = p;
     dom.micVolumeSlider.value = String(p);
-    dom.micVolumeValue.textContent = `${p}%`;
+    dom.micVolumeValue.textContent = state.monitorEnabled ? `${p}%` : 'OFF (音程のみ)';
     saveMixerPrefs();
 
     if (state.audioCtx && state.micMasterGain) {
       const now = state.audioCtx.currentTime;
-      state.micMasterGain.gain.setTargetAtTime(p / 100, now, 0.02);
+      const targetGain = state.monitorEnabled ? p / 100 : 0;
+      state.micMasterGain.gain.setTargetAtTime(targetGain, now, 0.015);
+    }
+  }
+
+  function applyMonitorEnabled(enabled) {
+    state.monitorEnabled = Boolean(enabled);
+    dom.monitorToggle.checked = state.monitorEnabled;
+    applyMicVolume(state.micVolume);
+  }
+
+  async function applyLowLatencyMode(enabled) {
+    state.lowLatencyMode = Boolean(enabled);
+    dom.lowLatencyToggle.checked = state.lowLatencyMode;
+    saveMixerPrefs();
+
+    if (state.micActive) {
+      stopMicrophone();
+      await startMicrophone();
     }
   }
 
@@ -846,7 +929,7 @@
       return { freq: -1, rms };
     }
 
-    // Trim edges below 20% threshold to focus on clean periodic window
+    // Trim edges below 20% threshold without allocating a sliced array
     let r1 = 0;
     let r2 = len - 1;
     const threshold = 0.2;
@@ -863,17 +946,22 @@
       }
     }
 
-    const trimmed = buf.slice(r1, r2);
-    const size = trimmed.length;
+    const size = r2 - r1;
     if (size < 64) {
       return { freq: -1, rms };
     }
 
-    const c = new Float32Array(size);
-    for (let lag = 0; lag < size; lag++) {
+    // Limit lag search to 75 Hz..1200 Hz to cut CPU work ~6x per frame
+    const maxLag = Math.min(size - 1, Math.ceil(sampleRate / 75));
+    const c = state.corrBuffer && state.corrBuffer.length >= maxLag + 1
+      ? state.corrBuffer
+      : new Float32Array(maxLag + 1);
+
+    for (let lag = 0; lag <= maxLag; lag++) {
       let sum = 0;
-      for (let i = 0; i < size - lag; i++) {
-        sum += trimmed[i] * trimmed[i + lag];
+      const limit = size - lag;
+      for (let i = 0; i < limit; i++) {
+        sum += buf[r1 + i] * buf[r1 + i + lag];
       }
       c[lag] = sum;
     }
@@ -884,14 +972,14 @@
 
     // Skip initial downward slope from lag 0
     let d = 0;
-    while (d < size - 1 && c[d] > c[d + 1]) {
+    while (d < maxLag && c[d] > c[d + 1]) {
       d++;
     }
 
     // Find strongest autocorrelation peak after first dip
     let maxVal = -1;
     let maxPos = -1;
-    for (let i = d; i < size; i++) {
+    for (let i = d; i <= maxLag; i++) {
       if (c[i] > maxVal) {
         maxVal = c[i];
         maxPos = i;
@@ -905,7 +993,7 @@
 
     // Parabolic interpolation for sub-sample accuracy
     let t0 = maxPos;
-    if (maxPos > 0 && maxPos < size - 1) {
+    if (maxPos > 0 && maxPos < maxLag) {
       const x1 = c[maxPos - 1];
       const x2 = c[maxPos];
       const x3 = c[maxPos + 1];
@@ -1005,8 +1093,10 @@
   }
 
   function drawPitchCanvas() {
-    resizePitchCanvas();
     const canvas = dom.pitchCanvas;
+    if (canvas.width === 0 || canvas.height === 0) {
+      resizePitchCanvas();
+    }
     const ctx = canvas.getContext('2d');
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.width / dpr;
@@ -1450,12 +1540,26 @@
       micVolume: state.micVolume,
       echoLevel: state.echoLevel,
       voicePreset: state.voicePreset,
+      lowLatencyMode: state.lowLatencyMode,
+      monitorEnabled: state.monitorEnabled,
     });
   }
 
   function restoreMixerPrefs() {
     const prefs = loadJson(STORAGE_KEYS.MIXER, null);
-    if (!prefs) return;
+    if (!prefs) {
+      dom.lowLatencyToggle.checked = state.lowLatencyMode;
+      dom.monitorToggle.checked = state.monitorEnabled;
+      return;
+    }
+    if (typeof prefs.lowLatencyMode === 'boolean') {
+      state.lowLatencyMode = prefs.lowLatencyMode;
+      dom.lowLatencyToggle.checked = prefs.lowLatencyMode;
+    }
+    if (typeof prefs.monitorEnabled === 'boolean') {
+      state.monitorEnabled = prefs.monitorEnabled;
+      dom.monitorToggle.checked = prefs.monitorEnabled;
+    }
     if (typeof prefs.bgmVolume === 'number') applyBgmVolume(prefs.bgmVolume);
     if (typeof prefs.micVolume === 'number') applyMicVolume(prefs.micVolume);
     if (typeof prefs.echoLevel === 'number') applyEchoLevel(prefs.echoLevel);
@@ -1587,6 +1691,14 @@
       }
     });
 
+    dom.lowLatencyToggle.addEventListener('change', (e) => {
+      applyLowLatencyMode(e.target.checked);
+    });
+
+    dom.monitorToggle.addEventListener('change', (e) => {
+      applyMonitorEnabled(e.target.checked);
+    });
+
     dom.bgmVolumeSlider.addEventListener('input', (e) => {
       applyBgmVolume(e.target.value);
     });
@@ -1649,7 +1761,16 @@
       }
     });
 
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        resizePitchCanvas();
+        drawPitchCanvas();
+      });
+      ro.observe(dom.pitchCanvas);
+    }
+
     window.addEventListener('resize', () => {
+      resizePitchCanvas();
       drawPitchCanvas();
     });
   }
@@ -1659,8 +1780,10 @@
     updateQuotaUI();
     updateGasStatusUI();
     updateMicUI(false);
+    updateLatencyBadge();
     renderFavorites();
     renderHistory();
+    resizePitchCanvas();
     drawPitchCanvas();
     bindEvents();
     initYouTubeIframeAPI();

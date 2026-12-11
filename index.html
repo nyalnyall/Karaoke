@@ -131,6 +131,30 @@
             ※ スピーカー出力のままマイクをONにするとハウリング（キーンという音）が発生します。必ずイヤホン・ヘッドホンをご使用ください。
           </div>
 
+          <!-- Low-Latency & Monitor Controls -->
+          <div class="latency-panel">
+            <div class="latency-header">
+              <span class="latency-title">⚡ レイテンシ（遅延）対策</span>
+              <span id="audioLatencyBadge" class="latency-badge">遅延: 待機中</span>
+            </div>
+
+            <div class="toggle-row">
+              <label class="toggle-label" for="lowLatencyToggle">
+                <input id="lowLatencyToggle" type="checkbox" checked />
+                <span>超低遅延モード（AEC・ノイズ抑制OFF）</span>
+              </label>
+              <span class="toggle-hint">イヤホン使用時はONで大幅遅延削減</span>
+            </div>
+
+            <div class="toggle-row">
+              <label class="toggle-label" for="monitorToggle">
+                <input id="monitorToggle" type="checkbox" checked />
+                <span>自分の声モニター（イヤホンへの返し）</span>
+              </label>
+              <span class="toggle-hint">Bluetooth等で遅れる場合はOFF推奨（音程バーは継続）</span>
+            </div>
+          </div>
+
           <!-- Volume & Echo Sliders -->
           <div class="sliders-stack">
             <div class="slider-row">
