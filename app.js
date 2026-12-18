@@ -1456,7 +1456,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218u');
+        worker = new Worker('./pitchWorker.js?v=20261218v');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -5621,6 +5621,98 @@
     return parseGasJsonResponse(res, 'GAS POST');
   }
 
+  /* ---- 歌詞設定の端末間同期（Phase 8-3）: 変更は 1.5 秒まとめて送信、同期時は updatedAt が新しい方を採用 ---- */
+  const gasLyrics = { pending: new Set(), timer: 0, unsupported: false, busy: false };
+
+  function queueGasLyricsPref(key) {
+    if (!state.gasUrl || gasLyrics.unsupported || !key) return;
+    gasLyrics.pending.add(key);
+    clearTimeout(gasLyrics.timer);
+    gasLyrics.timer = setTimeout(flushGasLyricsPrefs, 1500);
+  }
+
+  async function flushGasLyricsPrefs() {
+    if (!state.gasUrl || gasLyrics.unsupported || !gasLyrics.pending.size) return;
+    if (gasLyrics.busy) {
+      gasLyrics.timer = setTimeout(flushGasLyricsPrefs, 1500);
+      return;
+    }
+    const keys = Array.from(gasLyrics.pending);
+    gasLyrics.pending.clear();
+    const prefs = loadLyricsPrefs();
+    const items = keys.map((k) => {
+      const p = prefs[k];
+      return p
+        ? { songKey: k, lyricsId: p.id, offset: p.offset, trackName: p.trackName, artistName: p.artistName, updatedAt: p.updatedAt }
+        : { songKey: k, deleted: true, updatedAt: new Date().toISOString() };
+    });
+    gasLyrics.busy = true;
+    try {
+      for (let i = 0; i < items.length; i += 200) {
+        await gasPost({ action: 'setLyricsPrefs', prefs: items.slice(i, i + 200) });
+      }
+    } catch (err) {
+      if (/未対応のアクション|setLyricsPrefs/.test(err.message || '')) {
+        // GAS が古い（歌詞設定の同期に未対応）→ 以後は送らない
+        gasLyrics.unsupported = true;
+        console.warn('GAS does not support setLyricsPrefs:', err);
+      } else {
+        console.warn('lyrics prefs sync failed, retry later:', err);
+        keys.forEach((k) => gasLyrics.pending.add(k));
+        gasLyrics.timer = setTimeout(flushGasLyricsPrefs, 30000);
+      }
+    } finally {
+      gasLyrics.busy = false;
+    }
+  }
+
+  function mergeGasLyricsPrefs(rows) {
+    const prefs = loadLyricsPrefs();
+    const remote = {};
+    let changed = false;
+    rows.forEach((r) => {
+      const key = String((r && r.songKey) || '');
+      if (!/^(yt|local):/.test(key)) return;
+      const upd = String(r.updatedAt || '');
+      remote[key] = upd;
+      const local = prefs[key];
+      if (local && String(local.updatedAt || '') >= upd) return; // 端末側の方が新しい
+      if (String(r.deleted) === '1' || r.deleted === true) {
+        if (local) {
+          delete prefs[key];
+          changed = true;
+        }
+        return;
+      }
+      const id = Number(r.lyricsId) || r.lyricsId;
+      if (!id) return;
+      prefs[key] = {
+        id,
+        offset: Math.round((Number(r.offset) || 0) * 10) / 10,
+        synced: true,
+        trackName: String(r.trackName || ''),
+        artistName: String(r.artistName || ''),
+        updatedAt: upd,
+      };
+      changed = true;
+    });
+    // 端末にだけある / 端末の方が新しい設定はスプレッドシートへ送る
+    Object.entries(prefs).forEach(([k, p]) => {
+      if (!remote[k] || String(p.updatedAt || '') > remote[k]) gasLyrics.pending.add(k);
+    });
+    if (changed) {
+      saveJson(STORAGE_KEYS.LYRICS_PREFS, prefs);
+      scheduleLyricsBadgeRefresh();
+      // 再生中の曲に歌詞が未選択で、同期で設定が届いた場合はその場で適用
+      const cur = getCurrentSongKey();
+      if (cur && !state.lyrics && prefs[cur]) restoreLyricsForCurrentSong();
+    }
+    if (gasLyrics.pending.size) {
+      clearTimeout(gasLyrics.timer);
+      gasLyrics.timer = setTimeout(flushGasLyricsPrefs, 1500);
+    }
+  }
+
   async function syncFromGas(silent = false) {
     if (!state.gasUrl) {
       updateGasStatusUI('local');
@@ -5639,6 +5731,9 @@
       if (Array.isArray(data.history)) {
         state.history = data.history;
         saveJson(STORAGE_KEYS.HISTORY, state.history);
+      }
+      if (Array.isArray(data.lyricsPrefs)) {
+        mergeGasLyricsPrefs(data.lyricsPrefs);
       }
       renderFavorites();
       renderHistory();

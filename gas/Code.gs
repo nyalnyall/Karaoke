@@ -12,11 +12,14 @@ const SPREADSHEET_ID = '';
 const SHEET_FAVORITES = 'Favorites';
 const SHEET_HISTORY = 'History';
 const SHEET_LIBRARY = 'Library';
+const SHEET_LYRICS_PREFS = 'LyricsPrefs';
 
 const FAVORITES_HEADERS = ['videoId', 'title', 'channelTitle', 'thumbnail', 'addedAt'];
 const HISTORY_HEADERS = ['id', 'videoId', 'title', 'channelTitle', 'thumbnail', 'sungAt'];
 const LIBRARY_HEADERS = ['trackId', 'title', 'artist', 'driveFileId', 'pitchJsonDriveId', 'duration', 'mimeType', 'updatedAt'];
+const LYRICS_PREFS_HEADERS = ['songKey', 'lyricsId', 'offset', 'trackName', 'artistName', 'updatedAt', 'deleted'];
 const MAX_HISTORY_ROWS = 100;
+const MAX_LYRICS_PREFS_PER_POST = 200;
 
 /**
  * GETリクエストハンドラ: お気に入り・歌唱履歴の一覧取得
@@ -41,7 +44,7 @@ function doGet(e) {
         favoritesCount: Math.max(0, favSheet.getLastRow() - 1),
         historyCount: Math.max(0, histSheet.getLastRow() - 1),
         libraryCount: Math.max(0, libSheet.getLastRow() - 1),
-        features: ['library'],
+        features: ['library', 'lyricsPrefs'],
       });
     }
 
@@ -56,10 +59,17 @@ function doGet(e) {
     const favorites = readRowsAsObjects(favSheet, FAVORITES_HEADERS).reverse();
     const history = readRowsAsObjects(histSheet, HISTORY_HEADERS).reverse().slice(0, MAX_HISTORY_ROWS);
 
+    // 曲ごとの歌詞の選択・ずれ（端末間同期用）
+    const lyricsSheet = ensureSheet(ss, SHEET_LYRICS_PREFS, LYRICS_PREFS_HEADERS);
+    const lyricsPrefs = readRowsAsObjects(lyricsSheet, LYRICS_PREFS_HEADERS).filter(function (row) {
+      return row.songKey;
+    });
+
     return jsonResponse({
       status: 'ok',
       favorites: favorites,
       history: history,
+      lyricsPrefs: lyricsPrefs,
     });
   } catch (err) {
     return jsonResponse({
@@ -188,6 +198,46 @@ function doPost(e) {
       return jsonResponse({ status: 'ok', action: 'deleteLibraryTrack' });
     }
 
+    if (action === 'setLyricsPrefs') {
+      // prefs: [{ songKey, lyricsId, offset, trackName, artistName, updatedAt, deleted }]
+      // songKey で upsert。updatedAt が既存より古いものは無視（別端末の新しい設定を上書きしない）
+      const prefs = Array.isArray(payload.prefs) ? payload.prefs.slice(0, MAX_LYRICS_PREFS_PER_POST) : [];
+      const sheet = ensureSheet(ss, SHEET_LYRICS_PREFS, LYRICS_PREFS_HEADERS);
+      const lastRow = sheet.getLastRow();
+      const existing = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, LYRICS_PREFS_HEADERS.length).getValues() : [];
+      const rowByKey = {};
+      existing.forEach(function (r, i) {
+        // スプレッドシートが ISO 文字列を日付に自動変換する場合があるため文字列へ正規化
+        const u = r[5] instanceof Date ? r[5].toISOString() : String(r[5] || '');
+        rowByKey[String(r[0])] = { index: i + 2, updatedAt: u };
+      });
+      let written = 0;
+      prefs.forEach(function (p) {
+        const key = String(p.songKey || '');
+        if (!/^(yt|local):[\w.:-]{1,120}$/.test(key)) return;
+        const updatedAt = String(p.updatedAt || new Date().toISOString());
+        const row = [
+          key,
+          p.deleted ? '' : String(p.lyricsId || ''),
+          p.deleted ? 0 : Math.round((Number(p.offset) || 0) * 10) / 10,
+          p.deleted ? '' : String(p.trackName || '').slice(0, 200),
+          p.deleted ? '' : String(p.artistName || '').slice(0, 200),
+          updatedAt,
+          p.deleted ? 1 : 0,
+        ];
+        const cur = rowByKey[key];
+        if (cur) {
+          if (cur.updatedAt && cur.updatedAt > updatedAt) return;
+          sheet.getRange(cur.index, 1, 1, row.length).setValues([row]);
+        } else {
+          sheet.appendRow(row);
+          rowByKey[key] = { index: sheet.getLastRow(), updatedAt: updatedAt };
+        }
+        written += 1;
+      });
+      return jsonResponse({ status: 'ok', action: 'setLyricsPrefs', written: written });
+    }
+
     if (action === 'clearHistory') {
       const sheet = ensureSheet(ss, SHEET_HISTORY, HISTORY_HEADERS);
       const lastRow = sheet.getLastRow();
@@ -216,6 +266,7 @@ function setupSheets() {
   ensureSheet(ss, SHEET_FAVORITES, FAVORITES_HEADERS);
   ensureSheet(ss, SHEET_HISTORY, HISTORY_HEADERS);
   ensureSheet(ss, SHEET_LIBRARY, LIBRARY_HEADERS);
+  ensureSheet(ss, SHEET_LYRICS_PREFS, LYRICS_PREFS_HEADERS);
 }
 
 /* =========================================================================

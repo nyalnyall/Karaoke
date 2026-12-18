@@ -43,7 +43,7 @@
 ### 進捗チェックリスト
 - [x] 8-1. 歌詞の参照（LRCLIB id・ずれ）を曲キーごとに保存し、履歴・お気に入り・検索結果・ローカル音源（・マイリスト）の一覧にバッジ表示
 - [x] 8-2. 歌詞ストアの容量見直しと、本文が無い場合の LRCLIB ID による再取得
-- [ ] 8-3. （任意・GAS 再デプロイが必要）スプレッドシートに `LyricsPrefs` シートを追加し端末間で同期
+- [x] 8-3. （任意・GAS 再デプロイが必要）スプレッドシートに `LyricsPrefs` シートを追加し端末間で同期
 
 ### 実装メモ（8-1/8-2 完了時）
 * 各一覧の項目に参照を書き込む代わりに、**曲キー（`yt:<videoId>` / `local:<trackId>`）ごとの歌詞設定表** `gitkaraoke_lyrics_prefs_v1`（`{ id, offset, synced, trackName, artistName, updatedAt }`、最大 2000 曲）を新設。履歴・お気に入り・マイリストは曲キーで参照するだけなので、重複も同期漏れも無い（`setLyricsPref` / `getLyricsPref` / `createLyricsBadge`）。
@@ -62,6 +62,10 @@
    * `gas/Code.gs` に `LyricsPrefs` シート（`songKey, lyricsId, offset, trackName, artistName, updatedAt`）、`POST setLyricsPref`（songKey で upsert）を追加し、既存の一括取得レスポンスに `lyricsPrefs` を追加。新シートなので既存シートの列追加・移行は不要（`ensureSheet` で作成される）。
    * フロント: 歌詞の選択/ずれ確定（スライダーは `change`、ボタン/入力は 1.5 秒デバウンス）時に `setLyricsPref` を送信。`syncFromGas` で受け取った `lyricsPrefs` は `updatedAt` を比較し、端末側の方が新しい設定は上書きしない。
    * `clasp push` と新バージョンでの再デプロイが必要（ユーザー承認後）。
+
+### 実装メモ（8-3 完了時）
+* GAS: `LyricsPrefs` シート（`songKey, lyricsId, offset, trackName, artistName, updatedAt, deleted`）、`POST setLyricsPrefs`（配列で一括 upsert、最大 200 件/回、`updatedAt` が古い更新は無視、削除は `deleted=1` の墓標行）、`GET list` に `lyricsPrefs` を追加、`diagnose.features` に `lyricsPrefs`。日付の自動変換に備え `updatedAt` は ISO 文字列へ正規化して比較。
+* フロント: `queueGasLyricsPref`（1.5 秒デバウンスでまとめて送信、失敗時は 30 秒後に再送）、`mergeGasLyricsPrefs`（`updatedAt` が新しい方を採用、端末にだけある/端末の方が新しい設定は送信、再生中の曲に歌詞が無ければその場で適用）。GAS が未更新（未対応のアクション）の場合は以後送信しない。
 
 ### 完了条件
 * 歌詞とずれを設定した曲を履歴から再生すると、同じ歌詞・同じずれで表示される（ページ再読込後も）。
