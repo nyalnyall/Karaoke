@@ -13,6 +13,7 @@
     QUOTA: 'gitkaraoke_yt_quota',
     MIXER: 'gitkaraoke_mixer_prefs',
     GUIDE_OFFSET: 'gitkaraoke_guide_offset_ms',
+    GUIDE_AUTOFOLLOW: 'gitkaraoke_guide_autofollow',
     GOOGLE_CLIENT_ID: 'gitkaraoke_google_client_id',
     LIBRARY: 'gitkaraoke_library_cache',
     DRIVE_FOLDER_ID: 'gitkaraoke_drive_folder_id',
@@ -167,6 +168,8 @@
     guideScore: { hits: 0, total: 0 },
     guideOffsetMs: Number(localStorage.getItem(STORAGE_KEYS.GUIDE_OFFSET)) || 0, // 手動/自動補正（+で お手本を遅らせる）
     calibSamples: [], // 自動補正用 { t, midi }（お手本時間軸上の自分の声）
+    guideAutoFollow: localStorage.getItem(STORAGE_KEYS.GUIDE_AUTOFOLLOW) !== '0',
+    lastAutoFollowAt: 0, // performance.now()
     guideScoreText: '',
     guideRafId: null,
     analyzingTrackId: null,
@@ -223,6 +226,7 @@
     guideOffsetSlider: document.getElementById('guideOffsetSlider'),
     guideOffsetValue: document.getElementById('guideOffsetValue'),
     guideAutoSyncBtn: document.getElementById('guideAutoSyncBtn'),
+    guideAutoFollowToggle: document.getElementById('guideAutoFollowToggle'),
 
     // Mixer
     micToggleBtn: document.getElementById('micToggleBtn'),
@@ -1262,7 +1266,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218e');
+        worker = new Worker('./pitchWorker.js?v=20261218f');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -1545,11 +1549,12 @@
         cs.push({ t, midi });
         while (cs.length && cs[0].t < t - 40) cs.shift();
       }
+      maybeAutoFollowGuide(t);
     }
     updateGuideScoreUI();
   }
 
-  function setGuideOffset(ms, persist = true) {
+  function setGuideOffset(ms, persist = true, keepHistory = false) {
     const v = Math.max(-500, Math.min(500, Math.round(Number(ms) || 0)));
     state.guideOffsetMs = v;
     if (persist) {
@@ -1561,9 +1566,68 @@
     }
     if (dom.guideOffsetSlider) dom.guideOffsetSlider.value = String(v);
     if (dom.guideOffsetValue) dom.guideOffsetValue.textContent = `${v > 0 ? '+' : ''}${v}ms`;
-    state.userTimeline = [];
-    state.calibSamples = [];
+    if (!keepHistory) {
+      state.userTimeline = [];
+      state.calibSamples = [];
+    }
     if (!state.micActive) drawPitchCanvas();
+  }
+
+  /** samples の声とお手本の一致率が最大になる時間ずれ(秒)を探す */
+  function searchBestGuideLag(samples, rangeMs, stepMs, minTotal) {
+    const score = (lagSec) => {
+      let hits = 0;
+      let total = 0;
+      for (const smp of samples) {
+        const m = matchGuideAt(smp.t + lagSec, smp.midi);
+        if (!m) continue;
+        total += 1;
+        if (m.diff <= GUIDE_HIT_TOLERANCE) hits += 1;
+      }
+      return total >= minTotal ? hits / total : 0;
+    };
+    const lags = [];
+    const raw = [];
+    for (let lagMs = -rangeMs; lagMs <= rangeMs; lagMs += stepMs) {
+      lags.push(lagMs);
+      raw.push(score(lagMs / 1000));
+    }
+    // 偶然の一致による誤検出を避けるため、隣接ずれと平滑化した曲線で最良値を選ぶ
+    const smooth = raw.map((v, i) => (raw[Math.max(0, i - 1)] + 2 * v + raw[Math.min(raw.length - 1, i + 1)]) / 4);
+    const zeroIdx = lags.indexOf(0);
+    const base = smooth[zeroIdx];
+    let bestIdx = zeroIdx;
+    for (let i = 0; i < smooth.length; i++) {
+      if (smooth[i] > smooth[bestIdx] + 1e-6) bestIdx = i;
+    }
+    return { base, bestLag: lags[bestIdx], bestScore: smooth[bestIdx] };
+  }
+
+  /**
+   * 自動追従: 歌っている間 約5秒ごとに直近10秒の声でずれを再推定し、
+   * 一致率が改善する場合のみ、ずれの7割ずつ補正する（平滑化した一致率曲線で判定し誤補正を抑制）。
+   * 補正値はこのセッション中のみ（保存はしない）。
+   */
+  function maybeAutoFollowGuide(tNow) {
+    if (!state.guideAutoFollow) return;
+    const now = performance.now();
+    if (now - state.lastAutoFollowAt < 5000) return;
+    const recent = state.calibSamples.filter((smp) => smp.t >= tNow - 10);
+    if (recent.length < 150) return; // 約2.5秒分以上の有声フレーム
+    state.lastAutoFollowAt = now;
+    const { base, bestLag, bestScore } = searchBestGuideLag(recent, 300, 20, 100);
+    if (Math.abs(bestLag) < 40 || bestScore < 0.4 || bestScore - base < 0.03) return;
+    const step = Math.round((bestLag * 0.7) / 10) * 10;
+    // 声(t)がお手本(t+lag)と合う → 補正値を lag 方向に減らす。過去の声の時刻も同じだけずらして整合させる
+    setGuideOffset(state.guideOffsetMs - step, false, true);
+    const shiftSec = step / 1000;
+    state.calibSamples.forEach((smp) => {
+      smp.t += shiftSec;
+    });
+    state.userTimeline.forEach((p) => {
+      p.t += shiftSec;
+    });
+    console.info(`guide auto-follow: ${-step}ms (match ${Math.round(base * 100)}% -> ${Math.round(bestScore * 100)}%)`);
   }
 
   /**
@@ -1576,27 +1640,7 @@
       showToast('マイクONで、お手本に合わせて15秒以上歌ってから押してください。', 'info');
       return;
     }
-    const score = (lagSec) => {
-      let hits = 0;
-      let total = 0;
-      for (const s of state.calibSamples) {
-        const m = matchGuideAt(s.t + lagSec, s.midi);
-        if (!m) continue;
-        total += 1;
-        if (m.diff <= GUIDE_HIT_TOLERANCE) hits += 1;
-      }
-      return total >= 60 ? hits / total : 0;
-    };
-    let bestLag = 0;
-    let bestScore = score(0);
-    const base = bestScore;
-    for (let lagMs = -600; lagMs <= 600; lagMs += 20) {
-      const sc = score(lagMs / 1000);
-      if (sc > bestScore + 1e-6) {
-        bestScore = sc;
-        bestLag = lagMs;
-      }
-    }
+    const { base, bestLag, bestScore } = searchBestGuideLag(state.calibSamples, 600, 20, 60);
     if (samples.length < 60 || bestScore < 0.2) {
       showToast('歌声とお手本の一致が少なく、ずれを判定できませんでした。サビなどはっきり歌う部分で試してください。', 'error');
       return;
@@ -4411,6 +4455,17 @@
     }
     if (dom.guideAutoSyncBtn) {
       dom.guideAutoSyncBtn.addEventListener('click', autoCalibrateGuideOffset);
+    }
+    if (dom.guideAutoFollowToggle) {
+      dom.guideAutoFollowToggle.checked = state.guideAutoFollow;
+      dom.guideAutoFollowToggle.addEventListener('change', (e) => {
+        state.guideAutoFollow = e.target.checked;
+        try {
+          localStorage.setItem(STORAGE_KEYS.GUIDE_AUTOFOLLOW, e.target.checked ? '1' : '0');
+        } catch {
+          // ignore
+        }
+      });
     }
 
     // Guide pitch bar rendering hooks
