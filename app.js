@@ -1472,7 +1472,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218y');
+        worker = new Worker('./pitchWorker.js?v=20261218z');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -6019,24 +6019,39 @@
     });
   }
 
-  /** 端末履歴とGAS履歴を id で統合（両方にある行は両方のタグ） */
+  /**
+   * 端末履歴とGAS履歴を「同じ動画（videoId）」で 1 行にまとめる。
+   * 表示は一番新しい記録、タグは両方の出どころ、count は歌った回数（記録 id の数）。
+   */
   function getMergedHistory() {
-    const byId = new Map();
+    const byVideo = new Map();
     const add = (entry, source) => {
       if (!entry || !entry.videoId) return;
-      const key = entry.id || `${entry.videoId}_${entry.sungAt}`;
-      const cur = byId.get(key);
-      if (cur) {
-        cur.sources.add(source);
-      } else {
-        byId.set(key, { entry, sources: new Set([source]) });
+      const recId = entry.id || `${entry.videoId}_${entry.sungAt}`;
+      let cur = byVideo.get(entry.videoId);
+      if (!cur) {
+        cur = { entry, sources: new Set(), ids: new Set() };
+        byVideo.set(entry.videoId, cur);
+      }
+      cur.sources.add(source);
+      cur.ids.add(recId);
+      if (String(entry.sungAt || '') > String(cur.entry.sungAt || '')) {
+        // 新しい記録を代表に。仮タイトル（URL直接読込）しか無ければ既知の曲名を引き継ぐ
+        const knownTitle = isPlaceholderTitle(entry.title) && !isPlaceholderTitle(cur.entry.title) ? cur.entry : null;
+        cur.entry = knownTitle ? { ...entry, title: knownTitle.title, channelTitle: knownTitle.channelTitle } : entry;
+      } else if (isPlaceholderTitle(cur.entry.title) && !isPlaceholderTitle(entry.title)) {
+        cur.entry = { ...cur.entry, title: entry.title, channelTitle: entry.channelTitle };
       }
     };
     state.localHistory.forEach((e) => add(e, 'local'));
     if (state.gasUrl) state.history.forEach((e) => add(e, 'gas'));
-    return Array.from(byId.values()).sort((a, b) =>
-      String(b.entry.sungAt || '').localeCompare(String(a.entry.sungAt || ''))
-    );
+    return Array.from(byVideo.values())
+      .map((row) => ({ entry: row.entry, sources: row.sources, count: row.ids.size }))
+      .sort((a, b) => String(b.entry.sungAt || '').localeCompare(String(a.entry.sungAt || '')));
+  }
+
+  function isPlaceholderTitle(title) {
+    return !title || String(title).startsWith('YouTube動画 (');
   }
 
   function renderHistory() {
@@ -6071,7 +6086,7 @@
       return;
     }
 
-    visible.forEach(({ entry, sources }) => {
+    visible.forEach(({ entry, sources, count }) => {
       const dateStr = formatTimestamp(entry.sungAt);
       const subText = dateStr ? `${dateStr} • ${entry.channelTitle}` : entry.channelTitle;
       const item = createSongItemElement(entry, {
@@ -6080,6 +6095,13 @@
       });
       const subEl = item.querySelector('.song-sub');
       if (subEl) {
+        if (count > 1) {
+          const tag = document.createElement('span');
+          tag.className = 'history-tag history-tag-count';
+          tag.textContent = `🔁 ${count}回`;
+          tag.title = `この曲の記録が ${count} 件あります（同じ曲は1行にまとめて表示）`;
+          subEl.appendChild(tag);
+        }
         if (sources.has('local')) {
           const tag = document.createElement('span');
           tag.className = 'history-tag history-tag-local';

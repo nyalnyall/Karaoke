@@ -3340,3 +3340,9 @@ body.is-fullscreen .video-wrapper.fs-active .fs-controls {
   background: rgba(245, 158, 11, 0.08);
   border: 1px solid rgba(245, 158, 11, 0.24);
 }
+
+.history-tag-count {
+  background: rgba(255, 46, 147, 0.12);
+  border: 1px solid rgba(255, 46, 147, 0.35);
+  color: #f9a8d4;
+}
