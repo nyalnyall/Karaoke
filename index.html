@@ -12,14 +12,14 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="GitKaraoke" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218x" />
+  <meta name="build-version" content="20261218y" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218x" />
+  <link rel="stylesheet" href="./styles.css?v=20261218y" />
 </head>
 <body>
   <div class="app-shell">
@@ -560,6 +560,58 @@
                 </div>
               </details>
 
+              <details class="acc" data-acc="bgmEq">
+                <summary>🎹 BGM EQ <span class="acc-sub">ローカル音源</span></summary>
+                <div class="acc-body">
+                  <p id="bgmEqNotice" class="bgm-eq-notice" hidden>YouTube の音には EQ をかけられません（埋め込みプレイヤーの制約）。ローカル音源の再生中に使えます。</p>
+                  <div id="bgmEqPresetGroup" class="eq-preset-grid bgm-eq-presets" role="radiogroup" aria-label="BGM EQ プリセット">
+                    <button type="button" class="bgm-eq-preset-btn active" data-bgm-eq="flat">フラット</button>
+                    <button type="button" class="bgm-eq-preset-btn" data-bgm-eq="bass">低音強調</button>
+                    <button type="button" class="bgm-eq-preset-btn" data-bgm-eq="vocalDown">歌声の残り低減</button>
+                    <button type="button" class="bgm-eq-preset-btn" data-bgm-eq="clear">こもり解消</button>
+                    <button type="button" class="bgm-eq-preset-btn" data-bgm-eq="loudness">小音量向け</button>
+                    <button type="button" class="bgm-eq-preset-btn" data-bgm-eq="soft">高音を抑える</button>
+                  </div>
+                  <div class="eq-grid">
+                    <div class="slider-row">
+                      <div class="slider-label-row">
+                        <label for="bgmEq0Slider">60Hz <span class="band-sub">重低音</span></label>
+                        <span id="bgmEq0Value" class="slider-value">+0dB</span>
+                      </div>
+                      <input id="bgmEq0Slider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-cyan bgm-eq-slider" data-band="0" />
+                    </div>
+                    <div class="slider-row">
+                      <div class="slider-label-row">
+                        <label for="bgmEq1Slider">250Hz <span class="band-sub">低音</span></label>
+                        <span id="bgmEq1Value" class="slider-value">+0dB</span>
+                      </div>
+                      <input id="bgmEq1Slider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-cyan bgm-eq-slider" data-band="1" />
+                    </div>
+                    <div class="slider-row">
+                      <div class="slider-label-row">
+                        <label for="bgmEq2Slider">1kHz <span class="band-sub">中音</span></label>
+                        <span id="bgmEq2Value" class="slider-value">+0dB</span>
+                      </div>
+                      <input id="bgmEq2Slider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-cyan bgm-eq-slider" data-band="2" />
+                    </div>
+                    <div class="slider-row">
+                      <div class="slider-label-row">
+                        <label for="bgmEq3Slider">3.5kHz <span class="band-sub">歌声帯</span></label>
+                        <span id="bgmEq3Value" class="slider-value">+0dB</span>
+                      </div>
+                      <input id="bgmEq3Slider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-cyan bgm-eq-slider" data-band="3" />
+                    </div>
+                    <div class="slider-row">
+                      <div class="slider-label-row">
+                        <label for="bgmEq4Slider">10kHz <span class="band-sub">高音</span></label>
+                        <span id="bgmEq4Value" class="slider-value">+0dB</span>
+                      </div>
+                      <input id="bgmEq4Slider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-cyan bgm-eq-slider" data-band="4" />
+                    </div>
+                  </div>
+                </div>
+              </details>
+
               <details class="acc" data-acc="effects">
                 <summary>✨ エコー・リバーブ</summary>
                 <div class="acc-body sliders-stack">
@@ -822,6 +874,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218x"></script>
+  <script src="./app.js?v=20261218y"></script>
 </body>
 </html>

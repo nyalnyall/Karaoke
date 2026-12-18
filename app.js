@@ -17,6 +17,7 @@
     LYRICS: 'gitkaraoke_lyrics_v1', // 歌詞本文のキャッシュ（最大200曲）
     LYRICS_PREFS: 'gitkaraoke_lyrics_prefs_v1', // 曲ごとの歌詞の選択（LRCLIB id）とずれ
     MYLISTS: 'gitkaraoke_mylists_v1',
+    BGM_EQ: 'gitkaraoke_bgm_eq',
     QUEUE_AUTONEXT: 'gitkaraoke_queue_autonext',
     LYRICS_OVERLAY: 'gitkaraoke_lyrics_overlay',
     LYRICS_STYLE: 'gitkaraoke_lyrics_style',
@@ -723,6 +724,7 @@
   }
 
   function updateNowPlayingUI() {
+    updateBgmEqAvailability();
     if (dom.addToMylistBtn) {
       dom.addToMylistBtn.disabled = !(
         (state.playerMode === 'local' && state.currentLocalTrack) ||
@@ -1039,7 +1041,21 @@
     focusPeak.connect(focusGain);
     focusGain.connect(masterGain);
 
-    masterGain.connect(ctx.destination);
+    // BGM EQ（5 バンド）: master → 60Hz → 250Hz → 1kHz → 3.5kHz → 10kHz → 出力
+    state.bgmEqNodes = BGM_EQ_BANDS.map((b, i) => {
+      const f = ctx.createBiquadFilter();
+      f.type = b.type;
+      f.frequency.value = b.freq;
+      if (b.q) f.Q.value = b.q;
+      f.gain.value = bgmEq.gains[i] || 0;
+      return f;
+    });
+    let eqTail = masterGain;
+    state.bgmEqNodes.forEach((f) => {
+      eqTail.connect(f);
+      eqTail = f;
+    });
+    eqTail.connect(ctx.destination);
 
     state.bgmAudioCtx = ctx;
     state.bgmMediaSource = source;
@@ -1456,7 +1472,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218x');
+        worker = new Worker('./pitchWorker.js?v=20261218y');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -7747,6 +7763,78 @@
     dom.localMediaEl.addEventListener('play', hideEndScreen);
   }
 
+  /* =========================================================================
+   * BGM EQ（ローカル音源のみ。YouTube の音は iframe 内のため加工できない）
+   * ========================================================================= */
+  const BGM_EQ_BANDS = [
+    { freq: 60, type: 'lowshelf' },
+    { freq: 250, type: 'peaking', q: 1.0 },
+    { freq: 1000, type: 'peaking', q: 1.0 },
+    { freq: 3500, type: 'peaking', q: 1.0 },
+    { freq: 10000, type: 'highshelf' },
+  ];
+  // dB: [60Hz, 250Hz, 1kHz, 3.5kHz, 10kHz]
+  const BGM_EQ_PRESETS = {
+    flat: [0, 0, 0, 0, 0],
+    bass: [6, 3, 0, 0, 1], // 低音強調
+    vocalDown: [0, 0, -2, -6, -1], // 歌声の残り低減（ボーカルカットと併用向け）
+    clear: [0, -4, 0, 2, 3], // こもり解消
+    loudness: [5, 2, 0, 1, 4], // 小音量向け（ラウドネス補正）
+    soft: [0, 0, 0, -3, -6], // 高音を抑える（耳あたりを柔らかく）
+  };
+  const bgmEq = (() => {
+    const saved = loadJson(STORAGE_KEYS.BGM_EQ, null);
+    const gains =
+      saved && Array.isArray(saved.gains) && saved.gains.length === 5
+        ? saved.gains.map((g) => Math.max(-12, Math.min(12, Math.round(Number(g) || 0))))
+        : [0, 0, 0, 0, 0];
+    return { gains, preset: (saved && saved.preset) || 'flat' };
+  })();
+
+  function applyBgmEq({ save = true } = {}) {
+    bgmEq.gains.forEach((g, i) => {
+      const slider = document.getElementById(`bgmEq${i}Slider`);
+      const value = document.getElementById(`bgmEq${i}Value`);
+      if (slider) slider.value = String(g);
+      if (value) value.textContent = `${g > 0 ? '+' : ''}${g}dB`;
+      const node = state.bgmEqNodes && state.bgmEqNodes[i];
+      if (node && state.bgmAudioCtx) node.gain.setTargetAtTime(g, state.bgmAudioCtx.currentTime, 0.03);
+    });
+    document.querySelectorAll('.bgm-eq-preset-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.bgmEq === bgmEq.preset);
+    });
+    if (save) saveJson(STORAGE_KEYS.BGM_EQ, { gains: bgmEq.gains, preset: bgmEq.preset });
+  }
+
+  function updateBgmEqAvailability() {
+    const notice = document.getElementById('bgmEqNotice');
+    if (notice) notice.hidden = state.playerMode === 'local' || !state.currentSong;
+  }
+
+  function initBgmEq() {
+    document.querySelectorAll('.bgm-eq-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const g = BGM_EQ_PRESETS[btn.dataset.bgmEq];
+        if (!g) return;
+        bgmEq.gains = g.slice();
+        bgmEq.preset = btn.dataset.bgmEq;
+        applyBgmEq();
+      });
+    });
+    document.querySelectorAll('.bgm-eq-slider').forEach((sl) => {
+      sl.addEventListener('input', () => {
+        const i = Number(sl.dataset.band);
+        bgmEq.gains[i] = Math.round(Number(sl.value) || 0);
+        // 手で動かしたらプリセット表示を外す（一致すればそのプリセットを点灯）
+        const match = Object.entries(BGM_EQ_PRESETS).find(([, g]) => g.every((v, j) => v === bgmEq.gains[j]));
+        bgmEq.preset = match ? match[0] : 'custom';
+        applyBgmEq();
+      });
+    });
+    applyBgmEq({ save: false });
+    updateBgmEqAvailability();
+  }
+
   function init() {
     document.body.classList.toggle('no-guide', !FEATURE_GUIDE);
     // ビルドバージョンをフッターに表示
@@ -7800,6 +7888,7 @@
     initStageFullscreen();
     initMylists();
     initEndScreen();
+    initBgmEq();
     updateMicUI(false);
     updateLatencyBadge();
     renderFavorites();
