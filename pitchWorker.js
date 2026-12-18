@@ -12,9 +12,25 @@
  * 処理:
  *   1. STFT によるセンター抽出: 左右で振幅・位相が一致する成分（センター定位＝主にボーカル）を残し、
  *      左右に振られた楽器や無相関な残響を抑える。同時にボーカル帯域（約260Hz〜2.5kHz、低音は基音が無くても倍音から周期を検出）へ周波数重み付け。
- *   2. YIN ピッチ検出（伴奏が残る混合音向けに有声判定を緩和したフォールバック付き）
- *   3. 後処理: メディアンフィルタ / 単発・短断片の除去 / オクターブ跳び補正
+ *      さらにサイド成分（L-R ≒ 伴奏）の大きさ分をセンターから差し引く（スペクトル減算）。
+ *   2. 歌唱区間判定: センター固有成分の比率を「約2秒の区間平均」と「瞬間値」で曲全体の歌唱レベルと比較し、
+ *      イントロ・間奏など伴奏だけの区間を除外（ずっと歌っている曲では何も除外されない相対判定）。
+ *   3. YIN ピッチ検出（伴奏が残る混合音向けに有声判定を緩和したフォールバック付き）
+ *   4. 後処理: メディアンフィルタ / 単発・短断片の除去 / オクターブ跳び補正
  */
+
+// 調整用パラメータ（テスト時は message.tuning で上書き可能）
+const TUNING = {
+  simPower: 8, // 左右一致度マスクの鋭さ（大きいほど厳密にセンターのみ）
+  sideBeta: 1.0, // サイド成分(L-R=伴奏の見本)をセンターから差し引く強さ
+  voicingGate: true, // 「センター固有成分の比率」による歌唱区間判定
+  voicingSmooth: 3, // 瞬間値の平滑化（±STFTフレーム、3≒±0.1秒）
+  sectionRadius: 31, // 区間判定の窓（±STFTフレーム、31≒±1秒）
+  sectionRel: 0.72, // 区間平均がこの比率(対 曲全体の歌唱レベル)未満なら伴奏区間
+  frameRel: 0.45, // 瞬間値がこの比率未満なら非歌唱
+  minSectionFrames: 47, // 伴奏区間とみなす最短の連続長（47≒1.5秒。フレーズ間の短い休符は除外しない）
+  debug: false,
+};
 
 const FFT_SIZE = 2048;
 const FFT_HOP = 512;
@@ -98,9 +114,13 @@ function extractCenter(left, right, sampleRate) {
   const rr = new Float64Array(n);
   const ri = new Float64Array(n);
   const totalFrames = Math.max(1, Math.ceil(len / FFT_HOP));
+  const ratio = new Float32Array(totalFrames + 1);
+  const energy = new Float32Array(totalFrames + 1);
   let lastPct = -1;
 
   for (let f = 0, start = -n / 2; start < len; f++, start += FFT_HOP) {
+    let frameVocal = 0;
+    let frameTotal = 0;
     for (let i = 0; i < n; i++) {
       const idx = start + i;
       const inRange = idx >= 0 && idx < len;
@@ -124,9 +144,21 @@ function extractCenter(left, right, sampleRate) {
           // 左右の一致度: 同振幅・同位相=1、片寄り/逆相/無相関ほど 0 に近い
           const cross = lr[k] * rr[k] + li[k] * ri[k];
           const sim = Math.max(0, (2 * cross) / denom);
-          const mask = sim * sim * sim * w;
-          mr = 0.5 * (lr[k] + rr[k]) * mask;
-          mi = 0.5 * (li[k] + ri[k]) * mask;
+          const midR = 0.5 * (lr[k] + rr[k]);
+          const midI = 0.5 * (li[k] + ri[k]);
+          const sideR = 0.5 * (lr[k] - rr[k]);
+          const sideI = 0.5 * (li[k] - ri[k]);
+          const midMag2 = midR * midR + midI * midI;
+          const sideMag2 = sideR * sideR + sideI * sideI;
+          // サイド(=伴奏)の大きさ分をセンターから差し引くスペクトル減算ゲイン
+          const sub = midMag2 > 1e-12 ? Math.max(0, 1 - TUNING.sideBeta * Math.sqrt(sideMag2 / midMag2)) : 0;
+          const mask = Math.pow(sim, TUNING.simPower) * sub * w;
+          mr = midR * mask;
+          mi = midI * mask;
+          if (w >= 0.5) {
+            frameVocal += (mr * mr + mi * mi);
+            frameTotal += midMag2 + sideMag2;
+          }
         }
       }
       lr[k] = mr;
@@ -137,6 +169,10 @@ function extractCenter(left, right, sampleRate) {
       }
     }
     fft(lr, li, true);
+    if (f < ratio.length) {
+      ratio[f] = frameTotal > 1e-9 ? frameVocal / frameTotal : 0;
+      energy[f] = frameTotal;
+    }
 
     for (let i = 0; i < n; i++) {
       const idx = start + i;
@@ -155,12 +191,68 @@ function extractCenter(left, right, sampleRate) {
   for (let i = 0; i < len; i++) {
     if (norm[i] > 1e-6) out[i] /= norm[i];
   }
-  return out;
+  return { vocal: out, ratio, energy };
+}
+
+/**
+ * STFTフレームごとの「センター固有成分の比率」から歌唱区間マスクを作る。
+ * 伴奏のみの区間はこの比率が低くなるため、曲全体の分布から自動で閾値を決めて除外する。
+ */
+function buildVoicingMask(ratio, energy) {
+  const n = ratio.length;
+  const movingMean = (radius) => {
+    const out = new Float32Array(n);
+    let sum = 0;
+    let lo = 0;
+    let hi = -1;
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - radius);
+      const b = Math.min(n - 1, i + radius);
+      while (hi < b) sum += ratio[++hi];
+      while (lo < a) sum -= ratio[lo++];
+      out[i] = sum / (hi - lo + 1);
+    }
+    return out;
+  };
+  const shortMean = movingMean(TUNING.voicingSmooth);
+  const longMean = movingMean(TUNING.sectionRadius);
+
+  // 曲全体の「歌っている時」のレベル = 音のある区間の長窓平均の上位(75%点)
+  const sortedE = Array.from(energy).sort((x, y) => x - y);
+  const eGate = sortedE.length ? sortedE[Math.floor(sortedE.length * 0.9)] * 0.02 : 0;
+  const active = [];
+  for (let i = 0; i < n; i++) if (energy[i] > eGate) active.push(longMean[i]);
+  if (active.length < 20) return null;
+  active.sort((x, y) => x - y);
+  const ref = active[Math.floor(active.length * 0.75)];
+  if (!(ref > 1e-6)) return null;
+
+  // イントロ・間奏など数秒単位の伴奏区間（一定時間以上続く低い区間のみ）
+  const sectionLow = new Uint8Array(n);
+  for (let i = 0; i < n; ) {
+    if (longMean[i] / ref >= TUNING.sectionRel) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < n && longMean[j + 1] / ref < TUNING.sectionRel) j++;
+    if (j - i + 1 >= TUNING.minSectionFrames) sectionLow.fill(1, i, j + 1);
+    i = j + 1;
+  }
+  const mask = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const frameLow = shortMean[i] / ref < TUNING.frameRel; // その瞬間に明らかにセンター成分が無い
+    mask[i] = sectionLow[i] || frameLow ? 0 : 1;
+  }
+  return mask;
 }
 
 /** モノラル入力時の帯域重み付けのみ（センター抽出なし） */
 function bandOnly(samples, sampleRate) {
-  return extractCenter(samples, samples, sampleRate);
+  // モノラルでは左右差が無く判定に使えないため歌唱区間判定は行わない
+  const res = extractCenter(samples, samples, sampleRate);
+  res.ratio = null;
+  return res;
 }
 
 function normalizeRms(samples, target) {
@@ -174,7 +266,7 @@ function normalizeRms(samples, target) {
 }
 
 /* ------------------------------ YIN pitch ------------------------------- */
-function detectPitches(samples, sampleRate, dt) {
+function detectPitches(samples, sampleRate, dt, voicingMask) {
   const hop = Math.max(1, Math.round(sampleRate * dt));
   const winSize = 1024;
   const halfWin = 512;
@@ -212,6 +304,11 @@ function detectPitches(samples, sampleRate, dt) {
       report(pct);
     }
     if (rmsArr[f] < gate) continue;
+    if (voicingMask) {
+      const center = f * hop + winSize / 2;
+      const idx = Math.min(voicingMask.length - 1, Math.round(center / FFT_HOP));
+      if (!voicingMask[idx]) continue;
+    }
 
     const start = f * hop;
     cmndf[0] = 1;
@@ -335,17 +432,20 @@ function postProcess(raw) {
 /* -------------------------------- Entry --------------------------------- */
 self.onmessage = function (e) {
   try {
-    const { left, right, samples, sampleRate, dt = 0.04 } = e.data || {};
+    const { left, right, samples, sampleRate, dt = 0.04, tuning } = e.data || {};
+    if (tuning && typeof tuning === 'object') Object.assign(TUNING, tuning);
     if (!sampleRate || (!samples && !(left && right))) {
       self.postMessage({ type: 'error', message: 'Invalid audio buffer' });
       return;
     }
 
     report(0);
-    const vocal = left && right ? extractCenter(left, right, sampleRate) : bandOnly(samples, sampleRate);
+    const { vocal, ratio, energy } =
+      left && right ? extractCenter(left, right, sampleRate) : bandOnly(samples, sampleRate);
     normalizeRms(vocal, 0.1);
+    const voicingMask = TUNING.voicingGate && ratio ? buildVoicingMask(ratio, energy) : null;
 
-    const { frames } = detectPitches(vocal, sampleRate, dt);
+    const { frames } = detectPitches(vocal, sampleRate, dt, voicingMask);
     report(97);
     const cleaned = postProcess(frames);
     report(100);
