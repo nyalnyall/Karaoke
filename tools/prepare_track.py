@@ -18,7 +18,7 @@ GitKaraoke Studio - 楽曲事前準備ツール（PCローカル実行用・任�
 出力（--out 既定: ./prepared/<曲名>/）:
     <曲名>_offvocal.mp3     … 伴奏（ボーカル除去）音源
     <曲名>.pitch.json       … お手本音程（アプリは「<曲名>_offvocal」と「<曲名>」を同名として照合）
-    <曲名>_vocals.mp3       … --keep-vocals 指定時のみ
+    <曲名>_vocals.mp3       … ボーカルのみ音源（採譜のやり直し --reuse 用）
 
 ※ 本ツールは手元に正当に保有する音源ファイルの処理を想定しています。
   YouTube 等からのダウンロード機能は含みません（利用規約上の制約のため）。
@@ -114,13 +114,51 @@ def analyze_pitch(vocal_path: Path) -> dict:
     return {"dt": DT, "t0": round(1024 / sr, 4), "frames": cleaned}
 
 
+def add_transcription(track: dict, vocal_path: Path, accomp_path: Path | None, method: str) -> dict:
+    """音程カーブ/ボーカル音源から拍にそろった音符(notes)を作り、track に追加する。"""
+    if method == "none":
+        return track
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import melody_transcribe as mt
+
+    print(f"[+] 採譜中 ({method}) ...")
+    beat_src = accomp_path or vocal_path
+    tempo, beats = mt.detect_beats(str(beat_src))
+    duration = len(track["frames"]) * track["dt"] + track.get("t0", 0) + 1.0
+    grid = mt.build_grid(beats, duration)
+    if method == "basicpitch":
+        raw = mt.notes_from_basic_pitch(str(vocal_path))
+    else:
+        raw = mt.notes_from_curve(track, mt.detect_vocal_onsets(str(vocal_path)))
+    notes = mt.quantize_notes(raw, grid)
+    track["tempo"] = round(tempo, 2)
+    track["beats"] = [round(float(b), 3) for b in beats]
+    track["notes"] = notes
+
+    counts: dict[str, int] = {}
+    for n in notes:
+        k = mt.note_value_name(n["beats"])
+        counts[k] = counts.get(k, 0) + 1
+    summary = " / ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])[:6])
+    print(f"    テンポ {tempo:.1f} BPM / 音符 {len(notes)} 個（{summary}）")
+    return track
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GitKaraoke 楽曲事前準備（demucs 分離 + お手本ピッチJSON生成）")
+    parser = argparse.ArgumentParser(description="GitKaraoke 楽曲事前準備（demucs 分離 + お手本ピッチJSON + 採譜）")
     parser.add_argument("input", type=Path, help="入力の音声/動画ファイル")
     parser.add_argument("--out", type=Path, default=Path("prepared"), help="出力先ディレクトリ（既定: ./prepared）")
     parser.add_argument("--model", default="htdemucs", help="demucs モデル名（既定: htdemucs）")
     parser.add_argument("--keep-vocals", action="store_true", help="ボーカルのみ音源も出力する")
     parser.add_argument("--pitch-only", action="store_true", help="分離せず、入力（ボーカル音源）からJSONのみ作成")
+    parser.add_argument(
+        "--transcribe",
+        choices=["curve", "basicpitch", "none"],
+        default="curve",
+        help="採譜方式（既定: curve = 音程カーブ+発音/音量の谷で区切り拍にそろえる。basicpitch は要 onnxruntime）",
+    )
+    parser.add_argument("--reuse", action="store_true", help="出力先に分離済みの音源があれば demucs を省略（採譜のやり直し用）")
+    parser.add_argument("--beats-from", type=Path, default=None, help="--pitch-only 時に拍検出に使う伴奏/ミックス音源")
     args = parser.parse_args()
 
     src: Path = args.input.expanduser().resolve()
@@ -130,16 +168,24 @@ def main() -> None:
     name = src.stem
     out_dir: Path = (args.out / name).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    off_path = out_dir / f"{name}_offvocal.mp3"
+    voc_path = out_dir / f"{name}_vocals.mp3"
 
     if args.pitch_only:
         track = analyze_pitch(src)
+        track = add_transcription(track, src, args.beats_from, args.transcribe)
+    elif args.reuse and off_path.exists() and voc_path.exists():
+        print("[1/3] 分離済みの音源を再利用します")
+        track = analyze_pitch(voc_path)
+        track = add_transcription(track, voc_path, off_path, args.transcribe)
     else:
         with tempfile.TemporaryDirectory(prefix="gitkaraoke_") as tmp:
             vocals, no_vocals = run_demucs(src, Path(tmp), args.model)
-            shutil.copyfile(no_vocals, out_dir / f"{name}_offvocal.mp3")
-            if args.keep_vocals:
-                shutil.copyfile(vocals, out_dir / f"{name}_vocals.mp3")
+            shutil.copyfile(no_vocals, off_path)
+            # 採譜のやり直し(--reuse)に備え、ボーカル音源は常に保存する
+            shutil.copyfile(vocals, voc_path)
             track = analyze_pitch(vocals)
+            track = add_transcription(track, vocals, no_vocals, args.transcribe)
 
     json_path = out_dir / f"{name}.pitch.json"
     print("[3/3] 書き出し中 ...")

@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218f" />
+  <meta name="build-version" content="20261218g" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218f" />
+  <link rel="stylesheet" href="./styles.css?v=20261218g" />
 </head>
 <body>
   <div class="app-shell">
@@ -93,6 +93,14 @@
                 <button type="button" class="seg-btn" data-vocal-mode="vocalFocus">ボーカル強調</button>
               </div>
             </div>
+            <div class="key-row">
+              <span class="vocal-mode-label">🎹 キー:</span>
+              <button id="keyDownBtn" type="button" class="btn btn-xs btn-secondary">♭ −1</button>
+              <span id="keyValue" class="key-value">原曲キー</span>
+              <button id="keyUpBtn" type="button" class="btn btn-xs btn-secondary">♯ ＋1</button>
+              <button id="keyResetBtn" type="button" class="btn btn-xs btn-outline">原曲に戻す</button>
+              <span id="keyStatus" class="key-status"></span>
+            </div>
           </div>
 
           <!-- Transport & Song Action Bar -->
@@ -156,6 +164,24 @@
             <label class="guide-sync-label" title="歌っている間、歌声とお手本のずれを定期的に検出して少しずつ自動で合わせます（途中から広がるずれ対策）">
               <input id="guideAutoFollowToggle" type="checkbox" checked /> 自動追従
             </label>
+            <button id="guideEditBtn" type="button" class="btn btn-xs btn-secondary" title="お手本の音符の高さ・位置・長さを手で修正します">✏️ 音符を編集</button>
+          </div>
+          <div id="noteEditBar" class="note-edit-bar" hidden>
+            <div class="note-edit-buttons">
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="up" title="半音上げる (↑)">▲ 半音</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="down" title="半音下げる (↓)">▼ 半音</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="left" title="前へ移動 (←)">◀ 移動</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="right" title="後ろへ移動 (→)">移動 ▶</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="shorter" title="短く (Shift+←)">短く</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="longer" title="長く (Shift+→)">長く</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="split" title="再生位置（または中央）で分割">✂ 分割</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="add" title="再生位置に1拍の音符を追加">＋ 追加</button>
+              <button type="button" class="btn btn-xs btn-danger-outline" data-edit="delete" title="削除 (Delete)">🗑 削除</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-edit="undo" title="元に戻す (Ctrl+Z)">↩ 戻す</button>
+              <button type="button" class="btn btn-xs btn-primary" data-edit="save">💾 保存</button>
+              <button type="button" class="btn btn-xs btn-outline" data-edit="cancel">✖ 終了</button>
+            </div>
+            <div id="noteEditInfo" class="note-edit-info"></div>
           </div>
         </div>
       </section>
@@ -654,6 +680,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218f"></script>
+  <script src="./app.js?v=20261218g"></script>
 </body>
 </html>

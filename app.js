@@ -172,6 +172,14 @@
     lastAutoFollowAt: 0, // performance.now()
     guideScoreText: '',
     guideRafId: null,
+    guideFromNotes: false, // お手本が採譜済みの音符(notes)由来か
+    guideGrid: null, // 拍を4分割した16分音符の格子（秒）
+    guideGeo: null, // 直近描画時の座標変換情報（編集のヒットテスト用）
+    noteEdit: null, // { backup, selected, undo: [], dirty, drag }
+    keyShift: 0, // キー変更（半音）
+    keyRatio: 1, // 2^(keyShift/12)。再生用音源の時間 × keyRatio = 原曲の時間
+    keyCache: new Map(), // keyShift -> objectURL（変換済み音源）
+    keyRendering: false,
     analyzingTrackId: null,
     analyzeProgress: 0,
 
@@ -227,6 +235,14 @@
     guideOffsetValue: document.getElementById('guideOffsetValue'),
     guideAutoSyncBtn: document.getElementById('guideAutoSyncBtn'),
     guideAutoFollowToggle: document.getElementById('guideAutoFollowToggle'),
+    guideEditBtn: document.getElementById('guideEditBtn'),
+    noteEditBar: document.getElementById('noteEditBar'),
+    noteEditInfo: document.getElementById('noteEditInfo'),
+    keyDownBtn: document.getElementById('keyDownBtn'),
+    keyUpBtn: document.getElementById('keyUpBtn'),
+    keyResetBtn: document.getElementById('keyResetBtn'),
+    keyValue: document.getElementById('keyValue'),
+    keyStatus: document.getElementById('keyStatus'),
 
     // Mixer
     micToggleBtn: document.getElementById('micToggleBtn'),
@@ -544,6 +560,7 @@
     if (dom.localMediaStage) dom.localMediaStage.hidden = true;
     if (dom.localTransportPanel) dom.localTransportPanel.hidden = true;
     setGuideTrack(null);
+    resetKeyShiftState();
 
     state.currentSong = {
       videoId: song.videoId,
@@ -1018,6 +1035,7 @@
       }
       const objUrl = URL.createObjectURL(record.blob);
       state.currentObjectUrl = objUrl;
+      resetKeyShiftState();
 
       ensureBgmAudioGraph();
       dom.localMediaEl.volume = 1.0;
@@ -1054,6 +1072,10 @@
       await dom.localMediaEl.play().catch((playErr) => {
         console.warn('Auto-play prevented:', playErr);
       });
+      updateKeyUI();
+      if (record.keyShift && !isVideo) {
+        applyKeyShift(record.keyShift); // 前回のキーを復元
+      }
     } catch (err) {
       console.error('loadLocalTrack error:', err);
       showToast(`ローカル音源の読込に失敗しました: ${err.message}`, 'error');
@@ -1072,6 +1094,7 @@
           state.currentObjectUrl = null;
         }
         state.currentLocalTrack = null;
+        resetKeyShiftState();
         state.playerMode = 'youtube';
         dom.localMediaStage.hidden = true;
         dom.localTransportPanel.hidden = true;
@@ -1266,7 +1289,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218f');
+        worker = new Worker('./pitchWorker.js?v=20261218g');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -1353,6 +1376,13 @@
   /** フレーム列 → 同一音程の連続区間（DAM/JOYSOUND風バー）へ変換 */
   function buildGuideSegments(track) {
     const segments = [];
+    if (track && Array.isArray(track.notes) && track.notes.length) {
+      // 採譜済みの音符（拍にそろった半音単位のバー）をそのまま使う
+      return track.notes
+        .filter((n) => Number.isFinite(n.start) && Number.isFinite(n.end) && n.end > n.start && Number.isFinite(n.midi))
+        .map((n) => ({ start: n.start, end: n.end, midi: Math.round(n.midi) }))
+        .sort((a, b) => a.start - b.start);
+    }
     if (!track || !Array.isArray(track.frames)) return segments;
     const dt = Number(track.dt) || GUIDE_DT;
     const t0 = getTrackT0(track);
@@ -1424,12 +1454,54 @@
     return Number.isFinite(t0) && t0 >= 0 && t0 < 1 ? t0 : GUIDE_LEGACY_T0;
   }
 
+  /** 時刻 t を含む音符の index（無ければ -1）。segments は start 昇順 */
+  function findSegmentAt(t) {
+    const segs = state.guideSegments;
+    let lo = 0;
+    let hi = segs.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (segs[mid].end <= t) lo = mid + 1;
+      else if (segs[mid].start > t) hi = mid - 1;
+      else return mid;
+    }
+    return -1;
+  }
+
+  /** お手本の音程（キー変更を反映）。採譜済みなら音符、未採譜なら音程カーブを参照 */
   function getGuideMidiAt(t) {
     const track = state.guideTrack;
     if (!track) return null;
+    if (state.guideFromNotes) {
+      const i = findSegmentAt(t);
+      return i >= 0 ? state.guideSegments[i].midi + state.keyShift : null;
+    }
     const idx = Math.round((t - getTrackT0(track)) / (track.dt || GUIDE_DT));
     const v = track.frames[idx];
-    return v === undefined ? null : v;
+    return v === undefined || v === null ? null : v + state.keyShift;
+  }
+
+  /** 再生中音源の位置を原曲の時間に換算（キー変更中は変換済み音源を 1/keyRatio 倍速で再生しているため） */
+  function getMediaOriginalTime() {
+    return (dom.localMediaEl.currentTime || 0) * state.keyRatio;
+  }
+
+  /** 拍を 4 分割した格子（秒）。python 側 build_grid と同じ考え方 */
+  function buildGuideGrid(beats, duration) {
+    if (!Array.isArray(beats) || beats.length < 2) return null;
+    const b = beats.filter(Number.isFinite).sort((x, y) => x - y);
+    const diffs = b.slice(1).map((v, i) => v - b[i]).sort((x, y) => x - y);
+    const period = diffs[Math.floor(diffs.length / 2)] || 0.5;
+    const all = [];
+    for (let t = b[0] - period; t > -period; t -= period) all.unshift(t);
+    all.push(...b);
+    for (let t = b[b.length - 1] + period; t < duration + period; t += period) all.push(t);
+    const grid = [];
+    for (let i = 0; i < all.length - 1; i++) {
+      for (let k = 0; k < 4; k++) grid.push(all[i] + ((all[i + 1] - all[i]) * k) / 4);
+    }
+    grid.push(all[all.length - 1]);
+    return grid;
   }
 
   /**
@@ -1438,7 +1510,7 @@
    */
   function getAudibleGuideTime() {
     const media = dom.localMediaEl;
-    let t = media.currentTime || 0;
+    let t = getMediaOriginalTime();
     if (!media.paused) {
       const ctx = state.bgmAudioCtx;
       const outLat = ctx ? (Number(ctx.baseLatency) || 0) + (Number(ctx.outputLatency) || 0) : 0;
@@ -1478,9 +1550,13 @@
   }
 
   function setGuideTrack(track) {
+    if (state.noteEdit) exitNoteEdit(false);
     state.guideTrack = track && Array.isArray(track.frames) ? track : null;
     state.guideSegments = buildGuideSegments(state.guideTrack);
+    state.guideFromNotes = Boolean(state.guideTrack && Array.isArray(state.guideTrack.notes) && state.guideTrack.notes.length);
     state.guideRange = computeGuideRange(state.guideSegments);
+    const dur = (state.currentLocalTrack && state.currentLocalTrack.duration) || 600;
+    state.guideGrid = state.guideTrack ? buildGuideGrid(state.guideTrack.beats, dur) : null;
     resetGuideScore();
     updatePitchOverlay();
     drawPitchCanvas();
@@ -1659,6 +1735,7 @@
 
   function updatePitchOverlay() {
     if (dom.guideSyncRow) dom.guideSyncRow.hidden = !isGuideActive();
+    if (!isGuideActive() && state.noteEdit) exitNoteEdit(false);
     if (!dom.pitchOverlay) return;
     dom.pitchOverlay.classList.toggle('hidden', state.micActive || isGuideActive());
   }
@@ -1689,7 +1766,24 @@
     const frames = obj.frames.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : null));
     if (!frames.some((v) => v !== null)) return null;
     const t0 = Number(obj.t0);
-    return Number.isFinite(t0) && t0 >= 0 && t0 < 1 ? { dt, t0, frames } : { dt, frames };
+    const out = Number.isFinite(t0) && t0 >= 0 && t0 < 1 ? { dt, t0, frames } : { dt, frames };
+    if (Array.isArray(obj.notes)) {
+      const notes = obj.notes
+        .map((n) => ({
+          start: Number(n && n.start),
+          end: Number(n && n.end),
+          midi: Math.round(Number(n && n.midi)),
+          ...(Number.isFinite(Number(n && n.beats)) ? { beats: Number(n.beats) } : {}),
+        }))
+        .filter((n) => Number.isFinite(n.start) && Number.isFinite(n.end) && n.end > n.start && n.midi >= 20 && n.midi <= 108);
+      if (notes.length) out.notes = notes.sort((a, b) => a.start - b.start);
+    }
+    if (Array.isArray(obj.beats)) {
+      const beats = obj.beats.map(Number).filter(Number.isFinite);
+      if (beats.length >= 2) out.beats = beats;
+    }
+    if (Number.isFinite(Number(obj.tempo))) out.tempo = Number(obj.tempo);
+    return out;
   }
 
   function isCloudConfigured() {
@@ -2333,6 +2427,505 @@
       row.appendChild(actions);
       dom.cloudLibraryList.appendChild(row);
     });
+  }
+
+  /* =========================================================================
+   * Phase 6c: お手本音符の編集（Melodyne 風の簡易エディタ）
+   * ========================================================================= */
+  function cloneSegments(segs) {
+    return segs.map((s) => ({ start: s.start, end: s.end, midi: s.midi }));
+  }
+
+  function snapTime(t) {
+    const g = state.guideGrid;
+    if (!g || !g.length) return Math.round(t / 0.05) * 0.05;
+    let lo = 0;
+    let hi = g.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (g[mid] <= t) lo = mid;
+      else hi = mid;
+    }
+    return Math.abs(g[lo] - t) <= Math.abs(g[hi] - t) ? g[lo] : g[hi];
+  }
+
+  function gridStepAt(t) {
+    const g = state.guideGrid;
+    if (!g || g.length < 2) return 0.1;
+    const s = snapTime(t);
+    const i = g.indexOf(s);
+    if (i >= 0 && i + 1 < g.length) return g[i + 1] - g[i];
+    if (i > 0) return g[i] - g[i - 1];
+    return 0.1;
+  }
+
+  function noteBeatsLabel(seg) {
+    const g = state.guideGrid;
+    if (!g) return `${(seg.end - seg.start).toFixed(2)}秒`;
+    const a = g.indexOf(snapTime(seg.start));
+    const b = g.indexOf(snapTime(seg.end));
+    if (a < 0 || b < 0) return `${(seg.end - seg.start).toFixed(2)}秒`;
+    const beats = (b - a) / 4;
+    const names = { 0.25: '16分', 0.5: '8分', 0.75: '付点8分', 1: '4分', 1.5: '付点4分', 2: '2分', 3: '付点2分', 4: '全' };
+    return names[beats] || `${beats}拍`;
+  }
+
+  function midiToName(m) {
+    return `${NOTE_NAMES[((m % 12) + 12) % 12]}${Math.floor(m / 12) - 1}`;
+  }
+
+  function updateNoteEditUI() {
+    const ne = state.noteEdit;
+    if (dom.noteEditBar) dom.noteEditBar.hidden = !ne;
+    if (dom.guideEditBtn) dom.guideEditBtn.textContent = ne ? '✏️ 編集中' : '✏️ 音符を編集';
+    if (dom.guideEditBtn) dom.guideEditBtn.disabled = Boolean(ne);
+    dom.pitchCanvas.classList.toggle('editing', Boolean(ne));
+    if (!ne || !dom.noteEditInfo) return;
+    const seg = state.guideSegments[ne.selected];
+    dom.noteEditInfo.textContent = seg
+      ? `選択中: ${midiToName(seg.midi + state.keyShift)} / ${noteBeatsLabel(seg)}${ne.dirty ? '（未保存）' : ''}`
+      : `バーをタップで選択・ドラッグで移動、右端で長さ変更、空白ドラッグで前後へ移動${ne.dirty ? '（未保存）' : ''}`;
+  }
+
+  function enterNoteEdit() {
+    if (!isGuideActive() || state.noteEdit) return;
+    dom.localMediaEl.pause();
+    state.noteEdit = {
+      backup: cloneSegments(state.guideSegments),
+      backupFromNotes: state.guideFromNotes,
+      selected: -1,
+      undo: [],
+      dirty: false,
+      drag: null,
+    };
+    state.guideFromNotes = true; // 編集中は音符で判定・表示
+    updateNoteEditUI();
+    drawPitchCanvas();
+  }
+
+  function exitNoteEdit(keepChanges) {
+    const ne = state.noteEdit;
+    if (!ne) return;
+    if (!keepChanges) {
+      state.guideSegments = ne.backup;
+      state.guideFromNotes = ne.backupFromNotes;
+    }
+    state.noteEdit = null;
+    updateNoteEditUI();
+    drawPitchCanvas();
+  }
+
+  function pushNoteUndo() {
+    const ne = state.noteEdit;
+    if (!ne) return;
+    ne.undo.push({ segs: cloneSegments(state.guideSegments), selected: ne.selected });
+    if (ne.undo.length > 100) ne.undo.shift();
+    ne.dirty = true;
+  }
+
+  function sortSegmentsKeepSelection() {
+    const ne = state.noteEdit;
+    const sel = ne && ne.selected >= 0 ? state.guideSegments[ne.selected] : null;
+    state.guideSegments.sort((a, b) => a.start - b.start);
+    if (ne) ne.selected = sel ? state.guideSegments.indexOf(sel) : -1;
+  }
+
+  function editNote(action) {
+    const ne = state.noteEdit;
+    if (!ne) return;
+    const segs = state.guideSegments;
+    const seg = segs[ne.selected];
+    const tNow = getAudibleGuideTime();
+    switch (action) {
+      case 'up':
+      case 'down':
+        if (!seg) return;
+        pushNoteUndo();
+        seg.midi += action === 'up' ? 1 : -1;
+        break;
+      case 'left':
+      case 'right': {
+        if (!seg) return;
+        pushNoteUndo();
+        const step = gridStepAt(seg.start) * (action === 'left' ? -1 : 1);
+        const len = seg.end - seg.start;
+        seg.start = Math.max(0, snapTime(seg.start + step));
+        seg.end = seg.start + len;
+        break;
+      }
+      case 'shorter':
+      case 'longer': {
+        if (!seg) return;
+        const step = gridStepAt(seg.end - 0.001);
+        const next = action === 'longer' ? snapTime(seg.end + step) : snapTime(seg.end - step);
+        if (next - seg.start < 0.05) return;
+        pushNoteUndo();
+        seg.end = next;
+        break;
+      }
+      case 'split': {
+        if (!seg) return;
+        let at = tNow > seg.start + 0.05 && tNow < seg.end - 0.05 ? snapTime(tNow) : snapTime((seg.start + seg.end) / 2);
+        if (at <= seg.start + 0.02 || at >= seg.end - 0.02) at = (seg.start + seg.end) / 2;
+        pushNoteUndo();
+        const tail = { start: at, end: seg.end, midi: seg.midi };
+        seg.end = at;
+        segs.splice(ne.selected + 1, 0, tail);
+        break;
+      }
+      case 'delete':
+        if (!seg) return;
+        pushNoteUndo();
+        segs.splice(ne.selected, 1);
+        ne.selected = -1;
+        break;
+      case 'add': {
+        pushNoteUndo();
+        const start = snapTime(Math.max(0, tNow));
+        const len = state.guideGrid ? gridStepAt(start) * 4 : 0.4;
+        let midi = 60;
+        const prev = segs.filter((x) => x.start <= start).pop();
+        if (prev) midi = prev.midi;
+        else if (segs.length) midi = segs[0].midi;
+        const n = { start, end: start + len, midi };
+        segs.push(n);
+        segs.sort((a, b) => a.start - b.start);
+        ne.selected = segs.indexOf(n);
+        break;
+      }
+      case 'undo': {
+        const last = ne.undo.pop();
+        if (!last) return;
+        state.guideSegments = last.segs;
+        ne.selected = last.selected;
+        ne.dirty = true;
+        break;
+      }
+      default:
+        return;
+    }
+    sortSegmentsKeepSelection();
+    updateNoteEditUI();
+    drawPitchCanvas();
+  }
+
+  async function saveNoteEdit() {
+    const ne = state.noteEdit;
+    const trackId = state.currentLocalTrack && state.currentLocalTrack.id;
+    if (!ne || !trackId) return;
+    // 重なりを解消（前の音符を次の音符の始点で切る）
+    const segs = cloneSegments(state.guideSegments).sort((a, b) => a.start - b.start);
+    for (let i = 0; i + 1 < segs.length; i++) {
+      if (segs[i].end > segs[i + 1].start) segs[i].end = segs[i + 1].start;
+    }
+    const notes = segs
+      .filter((x) => x.end - x.start >= 0.03)
+      .map((x) => ({ start: Math.round(x.start * 1000) / 1000, end: Math.round(x.end * 1000) / 1000, midi: x.midi }));
+    try {
+      const meta = await dbGetTrackMeta(trackId);
+      if (!meta) throw new Error('曲が見つかりません');
+      const pt = { ...(meta.pitchTrack || state.guideTrack), notes };
+      meta.pitchTrack = pt;
+      meta.pitchAnalyzedAt = new Date().toISOString(); // クラウド側の「お手本を同期」対象にする
+      await dbPutTrack(meta);
+      state.guideTrack = pt;
+      state.guideSegments = buildGuideSegments(pt);
+      state.guideFromNotes = true;
+      state.guideRange = computeGuideRange(state.guideSegments);
+      state.noteEdit = null;
+      updateNoteEditUI();
+      drawPitchCanvas();
+      await refreshLocalTracksList();
+      showToast(`お手本の音符を保存しました（${notes.length} 個）。`, 'success');
+    } catch (err) {
+      showToast(`保存エラー: ${err.message}`, 'error');
+    }
+  }
+
+  function canvasPoint(e) {
+    const r = dom.pitchCanvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  function hitTestNote(x, y) {
+    const geo = state.guideGeo;
+    if (!geo) return null;
+    const toX = (t) => geo.playheadX + (t - geo.tNow) * geo.pxPerSec;
+    let best = null;
+    state.guideSegments.forEach((s, i) => {
+      const x1 = toX(s.start);
+      const x2 = toX(s.end);
+      const yc = geo.midiToY(s.midi + state.keyShift);
+      if (x >= x1 - 4 && x <= x2 + 4 && Math.abs(y - yc) <= geo.barH / 2 + 6) {
+        const d = Math.abs(y - yc);
+        if (!best || d < best.d) best = { i, d, edge: x >= x2 - 10 };
+      }
+    });
+    return best;
+  }
+
+  function bindNoteEditorEvents() {
+    const canvas = dom.pitchCanvas;
+    canvas.addEventListener('pointerdown', (e) => {
+      const ne = state.noteEdit;
+      if (!ne || !state.guideGeo) return;
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      const p = canvasPoint(e);
+      const hit = hitTestNote(p.x, p.y);
+      if (hit) {
+        ne.selected = hit.i;
+        const s = state.guideSegments[hit.i];
+        ne.drag = { type: hit.edge ? 'resize' : 'move', x0: p.x, y0: p.y, orig: { ...s }, seg: s, changed: false };
+      } else {
+        ne.selected = -1;
+        ne.drag = { type: 'scrub', x0: p.x, t0: dom.localMediaEl.currentTime || 0 };
+      }
+      updateNoteEditUI();
+      drawPitchCanvas();
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      const ne = state.noteEdit;
+      if (!ne || !ne.drag || !state.guideGeo) return;
+      const p = canvasPoint(e);
+      const d = ne.drag;
+      const geo = state.guideGeo;
+      const dx = p.x - d.x0;
+      if (d.type === 'scrub') {
+        const media = dom.localMediaEl;
+        const target = d.t0 - dx / geo.pxPerSec / state.keyRatio;
+        media.currentTime = Math.max(0, Math.min(media.duration || target, target));
+        drawPitchCanvas();
+        return;
+      }
+      const s = d.seg;
+      if (d.type === 'move') {
+        const newStart = Math.max(0, snapTime(d.orig.start + dx / geo.pxPerSec));
+        const dMidi = Math.round(-(p.y - d.y0) / geo.semitonePx);
+        const len = d.orig.end - d.orig.start;
+        if (newStart !== s.start || d.orig.midi + dMidi !== s.midi) {
+          if (!d.changed) {
+            Object.assign(s, d.orig);
+            pushNoteUndo();
+            d.changed = true;
+          }
+          s.start = newStart;
+          s.end = newStart + len;
+          s.midi = d.orig.midi + dMidi;
+        }
+      } else if (d.type === 'resize') {
+        const newEnd = snapTime(d.orig.end + dx / geo.pxPerSec);
+        if (newEnd - s.start >= 0.05 && newEnd !== s.end) {
+          if (!d.changed) {
+            pushNoteUndo();
+            d.changed = true;
+          }
+          s.end = newEnd;
+        }
+      }
+      updateNoteEditUI();
+      drawPitchCanvas();
+    });
+    const endDrag = () => {
+      const ne = state.noteEdit;
+      if (!ne || !ne.drag) return;
+      ne.drag = null;
+      sortSegmentsKeepSelection();
+      updateNoteEditUI();
+      drawPitchCanvas();
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+
+    document.addEventListener('keydown', (e) => {
+      if (!state.noteEdit) return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+      let action = null;
+      if (e.key === 'ArrowUp') action = 'up';
+      else if (e.key === 'ArrowDown') action = 'down';
+      else if (e.key === 'ArrowLeft') action = e.shiftKey ? 'shorter' : 'left';
+      else if (e.key === 'ArrowRight') action = e.shiftKey ? 'longer' : 'right';
+      else if (e.key === 'Delete' || e.key === 'Backspace') action = 'delete';
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') action = 'undo';
+      if (action) {
+        e.preventDefault();
+        editNote(action);
+      }
+    });
+
+    if (dom.guideEditBtn) dom.guideEditBtn.addEventListener('click', enterNoteEdit);
+    if (dom.noteEditBar) {
+      dom.noteEditBar.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-edit]');
+        if (!btn) return;
+        const act = btn.dataset.edit;
+        if (act === 'save') saveNoteEdit();
+        else if (act === 'cancel') {
+          if (state.noteEdit && state.noteEdit.dirty && !window.confirm('保存していない変更を破棄しますか？')) return;
+          exitNoteEdit(false);
+        } else editNote(act);
+      });
+    }
+  }
+
+  /* =========================================================================
+   * Phase 6d: キー変更（伴奏の移調 ＋ お手本の移調）
+   *   変換済み音源 = 原曲を keyRatio 倍速で再サンプリング（音程・テンポとも keyRatio 倍）
+   *   → preservesPitch=true で 1/keyRatio 倍速再生してテンポだけ元に戻す（音程は keyRatio 倍のまま）
+   * ========================================================================= */
+  function encodeWav(buffer) {
+    const ch = buffer.numberOfChannels;
+    const len = buffer.length;
+    const sr = buffer.sampleRate;
+    const data = new DataView(new ArrayBuffer(44 + len * ch * 2));
+    const writeStr = (o, str) => {
+      for (let i = 0; i < str.length; i++) data.setUint8(o + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    data.setUint32(4, 36 + len * ch * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    data.setUint32(16, 16, true);
+    data.setUint16(20, 1, true);
+    data.setUint16(22, ch, true);
+    data.setUint32(24, sr, true);
+    data.setUint32(28, sr * ch * 2, true);
+    data.setUint16(32, ch * 2, true);
+    data.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    data.setUint32(40, len * ch * 2, true);
+    const chans = [];
+    for (let c = 0; c < ch; c++) chans.push(buffer.getChannelData(c));
+    let o = 44;
+    for (let i = 0; i < len; i++) {
+      for (let c = 0; c < ch; c++) {
+        const v = Math.max(-1, Math.min(1, chans[c][i]));
+        data.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+        o += 2;
+      }
+    }
+    return new Blob([data.buffer], { type: 'audio/wav' });
+  }
+
+  async function renderKeyShiftedBlob(blob, ratio) {
+    const decoded = await decodeAudioDataCompat(createOfflineCtx(1, 1, 44100), await blob.arrayBuffer());
+    const len = Math.ceil(decoded.length / ratio);
+    const off = createOfflineCtx(decoded.numberOfChannels, len, decoded.sampleRate);
+    const src = off.createBufferSource();
+    src.buffer = decoded;
+    src.playbackRate.value = ratio;
+    src.connect(off.destination);
+    src.start(0);
+    return encodeWav(await renderOfflineCompat(off));
+  }
+
+  function setMediaRateForKey(ratio) {
+    const media = dom.localMediaEl;
+    media.preservesPitch = true;
+    media.webkitPreservesPitch = true;
+    media.mozPreservesPitch = true;
+    media.defaultPlaybackRate = 1 / ratio;
+    media.playbackRate = 1 / ratio;
+  }
+
+  function resetKeyShiftState() {
+    state.keyCache.forEach((url) => URL.revokeObjectURL(url));
+    state.keyCache.clear();
+    state.keyShift = 0;
+    state.keyRatio = 1;
+    setMediaRateForKey(1);
+    updateKeyUI();
+  }
+
+  function updateKeyUI(status = '') {
+    if (!dom.keyValue) return;
+    const k = state.keyShift;
+    dom.keyValue.textContent = k === 0 ? '原曲キー' : `${k > 0 ? '♯ +' : '♭ '}${k}`;
+    const isVideo = Boolean(state.currentLocalTrack && (state.currentLocalTrack.mimeType || '').startsWith('video/'));
+    const busy = state.keyRendering;
+    [dom.keyDownBtn, dom.keyUpBtn, dom.keyResetBtn].forEach((b) => {
+      if (b) {
+        b.disabled = busy || isVideo || !state.currentLocalTrack;
+        b.title = isVideo ? '動画ファイルはキー変更に対応していません（音声ファイルで利用できます）' : '';
+      }
+    });
+    if (dom.keyDownBtn && !isVideo) dom.keyDownBtn.disabled = busy || k <= -6;
+    if (dom.keyUpBtn && !isVideo) dom.keyUpBtn.disabled = busy || k >= 6;
+    if (dom.keyStatus) dom.keyStatus.textContent = status;
+  }
+
+  async function applyKeyShift(target) {
+    const k = Math.max(-6, Math.min(6, Math.round(target)));
+    const track = state.currentLocalTrack;
+    if (!track || state.keyRendering || k === state.keyShift) return;
+    if ((track.mimeType || '').startsWith('video/')) {
+      showToast('動画ファイルはキー変更に対応していません。', 'info');
+      return;
+    }
+    const media = dom.localMediaEl;
+    const ratio = Math.pow(2, k / 12);
+    const origTime = getMediaOriginalTime();
+    const wasPlaying = !media.paused;
+
+    let url = k === 0 ? state.currentObjectUrl : state.keyCache.get(k);
+    if (!url) {
+      state.keyRendering = true;
+      updateKeyUI('🎹 キー変換中…');
+      try {
+        const record = await dbGetTrackById(track.id);
+        if (!record || !record.blob) throw new Error('音源データが見つかりません');
+        const blob = await renderKeyShiftedBlob(record.blob, ratio);
+        url = URL.createObjectURL(blob);
+      } catch (err) {
+        state.keyRendering = false;
+        updateKeyUI();
+        showToast(`キー変更に失敗しました: ${err.message}`, 'error');
+        return;
+      }
+      state.keyRendering = false;
+      if (!state.currentLocalTrack || state.currentLocalTrack.id !== track.id) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      state.keyCache.set(k, url);
+    }
+
+    media.pause();
+    setMediaRateForKey(ratio);
+    media.src = url;
+    await new Promise((resolve) => {
+      const done = () => {
+        media.removeEventListener('loadedmetadata', done);
+        resolve();
+      };
+      media.addEventListener('loadedmetadata', done);
+      setTimeout(done, 4000);
+    });
+    setMediaRateForKey(ratio);
+    state.keyShift = k;
+    state.keyRatio = ratio;
+    try {
+      media.currentTime = Math.max(0, origTime / ratio);
+    } catch {
+      // ignore seek error
+    }
+    state.userTimeline = [];
+    state.calibSamples = [];
+    updateKeyUI();
+    drawPitchCanvas();
+    if (wasPlaying) media.play().catch(() => {});
+
+    // 曲ごとにキーを記憶
+    try {
+      const meta = await dbGetTrackMeta(track.id);
+      if (meta && meta.keyShift !== k) {
+        meta.keyShift = k;
+        await dbPutTrack(meta);
+      }
+    } catch (err) {
+      console.warn('keyShift save failed:', err);
+    }
   }
 
   /* =========================================================================
@@ -3447,8 +4040,8 @@
     const padY = 14;
     const plotHeight = Math.max(40, h - padY * 2);
 
-    const rangeMin = guideMode ? state.guideRange.min : MIN_MIDI;
-    const rangeMax = guideMode ? state.guideRange.max : MAX_MIDI;
+    const rangeMin = guideMode ? state.guideRange.min + state.keyShift : MIN_MIDI;
+    const rangeMax = guideMode ? state.guideRange.max + state.keyShift : MAX_MIDI;
     const midiToY = (midi) => {
       const clamped = Math.max(rangeMin, Math.min(rangeMax, midi));
       const norm = (clamped - rangeMin) / (rangeMax - rangeMin);
@@ -3589,13 +4182,32 @@
     const semitonePx = plotHeight / Math.max(1, rangeMax - rangeMin);
     const barH = Math.max(6, Math.min(14, semitonePx * 1.15));
 
+    state.guideGeo = { tNow, pxPerSec, playheadX, gutterLeft, semitonePx, barH, rangeMin, rangeMax, midiToY };
+
     ctx.save();
     ctx.beginPath();
     ctx.rect(gutterLeft, 0, w - gutterLeft, geo.h);
     ctx.clip();
 
+    // --- Beat lines（採譜時に検出した拍） ---
+    const beats = state.guideTrack && state.guideTrack.beats;
+    if (Array.isArray(beats)) {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const bt of beats) {
+        if (bt < tStart || bt > tEnd) continue;
+        const x = Math.round(timeToX(bt)) + 0.5;
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, geo.h);
+      }
+      ctx.stroke();
+    }
+
     // --- Guide bars ---
     const segs = state.guideSegments;
+    const editing = Boolean(state.noteEdit);
+    const selectedIdx = editing ? state.noteEdit.selected : -1;
     for (let i = 0; i < segs.length; i++) {
       const s = segs[i];
       if (s.end < tStart) continue;
@@ -3603,12 +4215,20 @@
 
       const x1 = Math.max(gutterLeft, timeToX(s.start));
       const x2 = timeToX(s.end);
-      const y = midiToY(s.midi) - barH / 2;
+      const y = midiToY(s.midi + state.keyShift) - barH / 2;
       const isCurrent = s.start <= tNow && s.end >= tNow;
       const isPast = s.end < tNow;
 
       ctx.shadowBlur = 0;
-      if (isCurrent) {
+      if (editing) {
+        const sel = i === selectedIdx;
+        ctx.fillStyle = sel ? 'rgba(255, 46, 147, 0.55)' : 'rgba(255, 255, 255, 0.24)';
+        ctx.strokeStyle = sel ? '#ff2e93' : 'rgba(0, 229, 255, 0.7)';
+        if (sel) {
+          ctx.shadowColor = '#ff2e93';
+          ctx.shadowBlur = 12;
+        }
+      } else if (isCurrent) {
         ctx.fillStyle = state.guideCurrentHit ? 'rgba(255, 214, 10, 0.55)' : 'rgba(255, 255, 255, 0.32)';
         ctx.strokeStyle = state.guideCurrentHit ? '#ffd60a' : 'rgba(255, 255, 255, 0.85)';
         if (state.guideCurrentHit) {
@@ -3626,6 +4246,12 @@
       fillRoundRect(ctx, x1, y, Math.max(2, x2 - x1), barH, barH / 2);
       ctx.fill();
       ctx.stroke();
+      if (editing && i === selectedIdx) {
+        // 長さ変更ハンドル（右端）
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(Math.max(x1, x2 - 4), y - 2, 4, barH + 4);
+      }
     }
     ctx.shadowBlur = 0;
 
@@ -4436,7 +5062,8 @@
       if (dur > 0) {
         dom.localSeekSlider.value = String(Math.round((cur / dur) * 1000));
       }
-      dom.localTimeDisplay.textContent = `${formatMediaTime(cur)} / ${formatMediaTime(dur)}`;
+      // キー変更中は再生用音源の時間を原曲の時間に換算して表示
+      dom.localTimeDisplay.textContent = `${formatMediaTime(cur * state.keyRatio)} / ${formatMediaTime(dur * state.keyRatio)}`;
     });
 
     dom.localMediaEl.addEventListener('error', () => {
@@ -4468,6 +5095,12 @@
       });
     }
 
+    // Key change & note editor
+    if (dom.keyDownBtn) dom.keyDownBtn.addEventListener('click', () => applyKeyShift(state.keyShift - 1));
+    if (dom.keyUpBtn) dom.keyUpBtn.addEventListener('click', () => applyKeyShift(state.keyShift + 1));
+    if (dom.keyResetBtn) dom.keyResetBtn.addEventListener('click', () => applyKeyShift(0));
+    bindNoteEditorEvents();
+
     // Guide pitch bar rendering hooks
     dom.localMediaEl.addEventListener('play', () => {
       if (dom.localMediaEl.currentTime < 0.3) resetGuideScore();
@@ -4484,7 +5117,7 @@
       state.isSeekingLocal = true;
       const dur = dom.localMediaEl.duration || 0;
       const target = (Number(dom.localSeekSlider.value) / 1000) * dur;
-      dom.localTimeDisplay.textContent = `${formatMediaTime(target)} / ${formatMediaTime(dur)}`;
+      dom.localTimeDisplay.textContent = `${formatMediaTime(target * state.keyRatio)} / ${formatMediaTime(dur * state.keyRatio)}`;
     });
 
     dom.localSeekSlider.addEventListener('change', () => {

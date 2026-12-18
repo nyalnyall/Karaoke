@@ -403,6 +403,52 @@ input {
   color: var(--text-primary);
 }
 
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.key-value {
+  min-width: 70px;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--cyan);
+}
+
+.key-status {
+  font-size: 0.74rem;
+  color: #fde68a;
+}
+
+.note-edit-bar {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid rgba(255, 46, 147, 0.4);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 46, 147, 0.06);
+}
+
+.note-edit-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.note-edit-info {
+  margin-top: 6px;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+#pitchCanvas.editing {
+  touch-action: none;
+  cursor: grab;
+  outline: 1px solid rgba(255, 46, 147, 0.5);
+}
+
 .cloud-help {
   font-size: 0.76rem;
   color: var(--text-secondary);
