@@ -16,6 +16,7 @@
     GUIDE_AUTOFOLLOW: 'gitkaraoke_guide_autofollow',
     LYRICS: 'gitkaraoke_lyrics_v1',
     LYRICS_OVERLAY: 'gitkaraoke_lyrics_overlay',
+    VOICE_STYLE: 'gitkaraoke_voice_style',
     FEATURE_GUIDE: 'gitkaraoke_feature_guide',
     GOOGLE_CLIENT_ID: 'gitkaraoke_google_client_id',
     LIBRARY: 'gitkaraoke_library_cache',
@@ -171,6 +172,7 @@
     corrBuffer: null,
     pitchHistory: new Array(PITCH_HISTORY_LEN).fill(null),
     smoothedMidi: null,
+    voiceStyle: localStorage.getItem('gitkaraoke_voice_style') === 'smooth' ? 'smooth' : 'notes', // 'notes' | 'smooth'
 
     // Guide Pitch (お手本音程バー)
     guideTrack: null, // { dt, frames }
@@ -252,6 +254,7 @@
     pitchCanvas: document.getElementById('pitchCanvas'),
     pitchOverlay: document.getElementById('pitchOverlay'),
     guideScoreBadge: document.getElementById('guideScoreBadge'),
+    voiceStyleToggle: document.getElementById('voiceStyleToggle'),
     guideSyncRow: document.getElementById('guideSyncRow'),
     guideOffsetSlider: document.getElementById('guideOffsetSlider'),
     guideOffsetValue: document.getElementById('guideOffsetValue'),
@@ -1331,7 +1334,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218h');
+        worker = new Worker('./pitchWorker.js?v=20261218i');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -4569,6 +4572,12 @@
     const len = state.pitchHistory.length;
     const stepX = plotWidth / Math.max(1, len - 1);
 
+    if (state.voiceStyle === 'notes') {
+      drawVoiceNoteBars(ctx, { gutterLeft, playheadX, plotHeight, stepX, len, midiToY });
+      ctx.restore();
+      return;
+    }
+
     const grad = ctx.createLinearGradient(gutterLeft, 0, playheadX, 0);
     grad.addColorStop(0, 'rgba(139, 92, 246, 0.25)');
     grad.addColorStop(0.65, 'rgba(0, 229, 255, 0.85)');
@@ -4629,6 +4638,124 @@
     }
 
     ctx.restore();
+  }
+
+  /**
+   * 自分の声の音程履歴を「半音単位の音符」に区切る（カラオケ風表示用）。
+   * ビブラートや細かな揺れでちらつかないよう、今の音符の中心から 0.6 半音以上外れた状態が
+   * 4 フレーム（約 70ms）続いた時だけ次の音符へ切り替える。5 フレーム未満の断片は出さない。
+   */
+  function quantizeVoiceHistory(hist) {
+    const HYSTERESIS = 0.6;
+    const AWAY_FRAMES = 4;
+    const GAP_FRAMES = 4;
+    const MIN_FRAMES = 5;
+    const segs = [];
+    let cur = null;
+    let away = null; // { i0, sum, n }
+    let gap = 0;
+    const close = (endIdx) => {
+      if (cur && endIdx - cur.i0 + 1 >= MIN_FRAMES) segs.push({ i0: cur.i0, i1: endIdx, midi: cur.midi });
+      cur = null;
+      away = null;
+    };
+    for (let i = 0; i < hist.length; i++) {
+      const v = hist[i];
+      if (v === null || v === undefined) {
+        if (cur && ++gap > GAP_FRAMES) close(cur.last);
+        continue;
+      }
+      gap = 0;
+      if (!cur) {
+        cur = { i0: i, last: i, sum: v, n: 1, midi: Math.round(v) };
+        continue;
+      }
+      if (Math.abs(v - cur.midi) > HYSTERESIS) {
+        if (!away) away = { i0: i, sum: 0, n: 0 };
+        away.sum += v;
+        away.n += 1;
+        cur.last = i;
+        if (away.n >= AWAY_FRAMES) {
+          const start = away.i0;
+          const avg = away.sum / away.n;
+          const n = away.n;
+          close(start - 1);
+          cur = { i0: start, last: i, sum: avg * n, n, midi: Math.round(avg) };
+        }
+      } else {
+        away = null;
+        cur.last = i;
+        if (cur.n < 8) {
+          // 歌い出しのしゃくりに引っ張られないよう、最初の数フレームで音符の高さを確定
+          cur.sum += v;
+          cur.n += 1;
+          cur.midi = Math.round(cur.sum / cur.n);
+        }
+      }
+    }
+    if (cur) close(cur.last);
+    return segs;
+  }
+
+  function drawVoiceNoteBars(ctx, geo) {
+    const { gutterLeft, playheadX, plotHeight, stepX, len, midiToY } = geo;
+    const segs = quantizeVoiceHistory(state.pitchHistory);
+    const semitonePx = plotHeight / (MAX_MIDI - MIN_MIDI);
+    const barH = Math.max(7, Math.min(14, semitonePx * 1.3));
+    const latest = state.pitchHistory[len - 1];
+
+    segs.forEach((sg) => {
+      const x1 = gutterLeft + sg.i0 * stepX;
+      const x2 = gutterLeft + sg.i1 * stepX + stepX;
+      const y = midiToY(sg.midi) - barH / 2;
+      const isCurrent = latest !== null && sg.i1 >= len - 2;
+      const age = 1 - sg.i1 / Math.max(1, len - 1); // 0 = 最新, 1 = 最古
+      ctx.shadowBlur = 0;
+      if (isCurrent) {
+        const g = ctx.createLinearGradient(x1, 0, x2, 0);
+        g.addColorStop(0, 'rgba(0, 229, 255, 0.85)');
+        g.addColorStop(1, '#ff2e93');
+        ctx.fillStyle = g;
+        ctx.strokeStyle = '#ffffff';
+        ctx.shadowColor = '#ff2e93';
+        ctx.shadowBlur = 14;
+      } else {
+        ctx.fillStyle = `rgba(0, 229, 255, ${(0.85 - age * 0.6).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(165, 243, 252, ${(0.7 - age * 0.5).toFixed(3)})`;
+        ctx.shadowColor = 'rgba(0, 229, 255, 0.5)';
+        ctx.shadowBlur = age < 0.3 ? 8 : 0;
+      }
+      ctx.lineWidth = 1;
+      fillRoundRect(ctx, x1, y, Math.max(3, Math.min(x2, playheadX) - x1), barH, barH / 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+    ctx.shadowBlur = 0;
+
+    // 今の声の細かな高さ（音符の枠の中でどれだけ上ずり/下がりしているか）を小さな点で表示
+    if (latest !== null) {
+      const cy = midiToY(latest);
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = '#ff2e93';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(playheadX, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  function applyVoiceStyle(style) {
+    state.voiceStyle = style === 'smooth' ? 'smooth' : 'notes';
+    try {
+      localStorage.setItem(STORAGE_KEYS.VOICE_STYLE, state.voiceStyle);
+    } catch {
+      // ignore
+    }
+    if (dom.voiceStyleToggle) {
+      dom.voiceStyleToggle.textContent = state.voiceStyle === 'notes' ? '🎼 音符表示' : '〰 なめらか表示';
+    }
+    drawPitchCanvas();
   }
 
   function fillRoundRect(ctx, x, y, width, height, radius) {
@@ -5577,6 +5704,11 @@
     if (dom.keyResetBtn) dom.keyResetBtn.addEventListener('click', () => applyKeyShift(0));
     bindNoteEditorEvents();
     bindLyricsEvents();
+    if (dom.voiceStyleToggle) {
+      dom.voiceStyleToggle.addEventListener('click', () =>
+        applyVoiceStyle(state.voiceStyle === 'notes' ? 'smooth' : 'notes')
+      );
+    }
 
     // Guide pitch bar rendering hooks
     dom.localMediaEl.addEventListener('play', () => {
@@ -5857,6 +5989,7 @@
     refreshLocalTracksList();
     renderCloudLibrary();
     setGuideOffset(state.guideOffsetMs, false);
+    applyVoiceStyle(state.voiceStyle);
     if (state.googleClientId) {
       loadGisScript().catch(() => {}); // ログインポップアップをクリック直後に開けるよう先読み
     }
