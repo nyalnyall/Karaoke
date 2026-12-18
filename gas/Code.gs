@@ -31,6 +31,15 @@ function doGet(e) {
     const favSheet = ensureSheet(ss, SHEET_FAVORITES, FAVORITES_HEADERS);
     const histSheet = ensureSheet(ss, SHEET_HISTORY, HISTORY_HEADERS);
 
+    if (action === 'diagnose') {
+      return jsonResponse({
+        status: 'ok',
+        spreadsheetName: ss.getName(),
+        favoritesCount: Math.max(0, favSheet.getLastRow() - 1),
+        historyCount: Math.max(0, histSheet.getLastRow() - 1),
+      });
+    }
+
     const favorites = readRowsAsObjects(favSheet, FAVORITES_HEADERS).reverse();
     const history = readRowsAsObjects(histSheet, HISTORY_HEADERS).reverse().slice(0, MAX_HISTORY_ROWS);
 
@@ -61,6 +70,11 @@ function doPost(e) {
 
     const payload = JSON.parse(e.postData.contents);
     const action = payload.action;
+
+    if (action === 'ping') {
+      return jsonResponse({ status: 'ok', action: 'ping', message: 'pong' });
+    }
+
     const ss = getTargetSpreadsheet();
 
     if (action === 'addFavorite') {

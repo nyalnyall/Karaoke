@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
@@ -56,11 +56,43 @@
                 <div class="placeholder-emoji">🎶</div>
                 <p class="placeholder-title">右のパネルから曲を検索、またはURL/IDを読み込んでください</p>
                 <p class="placeholder-desc">
-                  YouTube APIキーが未設定でも、動画URL・IDの直接入力ですぐに歌えます
+                  YouTube APIキーが未設定でも、動画URL・ID・ローカル音源ファイルですぐに歌えます
                 </p>
               </div>
             </div>
             <div id="ytPlayer"></div>
+            <div id="localMediaStage" class="local-media-stage" hidden>
+              <video id="localMediaEl" class="local-media-video" playsinline></video>
+              <div id="localAudioPoster" class="local-audio-poster" hidden>
+                <div class="local-poster-disc" aria-hidden="true">💿</div>
+                <div id="localPosterTitle" class="local-poster-title">ローカル音源</div>
+                <div id="localPosterBadge" class="local-poster-badge">原曲</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Local Media Seek & Vocal Separation Bar -->
+          <div id="localTransportPanel" class="local-transport-panel" hidden>
+            <div class="seek-row">
+              <input
+                id="localSeekSlider"
+                type="range"
+                min="0"
+                max="1000"
+                value="0"
+                class="range-input range-cyan seek-slider"
+                aria-label="再生位置"
+              />
+              <span id="localTimeDisplay" class="time-display">00:00 / 00:00</span>
+            </div>
+            <div class="vocal-mode-row">
+              <span class="vocal-mode-label">🎶 ボーカル分離:</span>
+              <div id="vocalModeGroup" class="segmented-3 vocal-mode-seg" role="radiogroup" aria-label="ボーカル分離モード">
+                <button type="button" class="seg-btn active" data-vocal-mode="original">原曲</button>
+                <button type="button" class="seg-btn" data-vocal-mode="offVocal">ボーカルカット</button>
+                <button type="button" class="seg-btn" data-vocal-mode="vocalFocus">ボーカル強調</button>
+              </div>
+            </div>
           </div>
 
           <!-- Transport & Song Action Bar -->
@@ -151,11 +183,16 @@
             </div>
 
             <div class="toggle-row">
-              <label class="toggle-label" for="monitorToggle">
-                <input id="monitorToggle" type="checkbox" checked />
-                <span>自分の声モニター（イヤホンへの返し）</span>
-              </label>
-              <span class="toggle-hint">遅延が気になるときはOFF推奨（音程バー判定は継続）</span>
+              <span class="toggle-section-label">🎧 自分の声モニター（イヤホンへの返し）</span>
+              <div id="monitorModeGroup" class="segmented-3" role="radiogroup" aria-label="自分の声モニターモード">
+                <button type="button" class="seg-btn active" data-monitor-mode="full">フル (声+残響)</button>
+                <button type="button" class="seg-btn" data-monitor-mode="wetOnly">残響のみ (PC推奨)</button>
+                <button type="button" class="seg-btn" data-monitor-mode="off">OFF (音程のみ)</button>
+              </div>
+              <span id="monitorModeHint" class="toggle-hint">
+                「残響のみ」は原音を返さずエコー・リバーブのみ返すため遅延違和感を軽減できます（録音には原音も含まれます）
+              </span>
+              <span id="latencyRecommendNote" class="latency-recommend" hidden></span>
             </div>
 
             <div class="toggle-row">
@@ -189,6 +226,9 @@
                 value="80"
                 class="range-input range-cyan"
               />
+              <p id="mobileBgmNotice" class="mobile-bgm-notice" hidden>
+                📱 スマホではOS仕様上YouTube側の音量を下げられません。端末の音量ボタンでBGMを下げ、下のマイク音量（最大300%）でバランスを取ってください。
+              </p>
             </div>
 
             <div class="slider-row">
@@ -200,7 +240,7 @@
                 id="micVolumeSlider"
                 type="range"
                 min="0"
-                max="200"
+                max="300"
                 value="100"
                 class="range-input range-pink"
               />
@@ -350,6 +390,15 @@
             >
               🕒 歌唱履歴 <span id="historyCountBadge" class="count-badge">0</span>
             </button>
+            <button
+              type="button"
+              class="tab-btn"
+              data-tab="local"
+              role="tab"
+              aria-selected="false"
+            >
+              📁 ローカル音源 <span id="localCountBadge" class="count-badge">0</span>
+            </button>
           </div>
 
           <!-- Tab 1: Search & Direct URL -->
@@ -431,6 +480,27 @@
               <div class="empty-list-msg">歌唱履歴はまだありません</div>
             </div>
           </div>
+
+          <!-- Tab 4: Local Media & IndexedDB -->
+          <div id="tab-local" class="tab-panel">
+            <div id="localDropZone" class="local-drop-zone">
+              <input
+                id="localFileInput"
+                type="file"
+                accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.webm"
+                multiple
+                hidden
+              />
+              <p class="drop-title">🎵 音声 / 動画ファイルをドロップ、または選択</p>
+              <p class="drop-sub">MP3 / M4A / WAV / MP4 に対応・端末内(IndexedDB)に保存され、スマホでもBGM音量調整が可能です</p>
+              <button id="selectLocalFilesBtn" type="button" class="btn btn-primary btn-xs">
+                📂 ファイルを選択して保存
+              </button>
+            </div>
+            <div id="localTracksList" class="song-list">
+              <div class="empty-list-msg">保存されたローカル音源はまだありません</div>
+            </div>
+          </div>
         </div>
       </aside>
     </main>
@@ -475,6 +545,7 @@
             placeholder="https://script.google.com/macros/s/.../exec"
             autocomplete="off"
           />
+          <p id="gasUrlWarning" class="field-warning" hidden></p>
           <p class="field-help">
             未設定の場合はブラウザ内の <code>localStorage</code> に一時保存されます。
           </p>
@@ -485,6 +556,17 @@
             🔌 GAS接続テスト
           </button>
           <span id="gasTestResult" class="test-result-text"></span>
+        </div>
+
+        <div class="share-config-box">
+          <div class="share-config-row">
+            <button id="copyShareConfigBtn" type="button" class="btn btn-secondary btn-xs">
+              🔗 設定共有URLをコピー（PC→スマホ引継ぎ）
+            </button>
+          </div>
+          <p class="field-help">
+            ※ 発行されるURLにはAPIキー・GAS URLが含まれます。ご自身の端末間でのみ使用し、他人へ共有しないでください。
+          </p>
         </div>
 
         <div class="modal-footer">

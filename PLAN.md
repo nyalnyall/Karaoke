@@ -1,0 +1,192 @@
+# GitKaraoke Studio 開発・改善マスタープラン
+
+> **AI / 開発者向け引き継ぎルール（Handoff Protocol）**
+> 1. 作業開始前に必ず `git status -sb` と本ファイルの進捗チェックボックス（`[ ]` / `[x]`）を確認し、**未完了の最も若い Phase** から着手すること。
+> 2. **1 Phase ずつ**実装・検証・チェックボックス更新（`[x]`）・git コミットを行うこと（途中で止まっても次の担当者が続きから再開できるようにする）。
+> 3. **技術制約（厳守）**:
+>    - GitHub Pages 静的ホスティング前提（ビルド不要の Vanilla HTML / CSS / ES6 JS、相対パス `./` 維持）。
+>    - APIキー・GAS URL・OAuthトークン等の秘密情報はコードにハードコードしない（`localStorage` 保存）。
+>    - GAS 通信は CORS プリフライト回避のため、`GET ?action=...` および `POST`（`Content-Type: text/plain;charset=utf-8`、`redirect: 'follow'`）を維持する。
+>    - ブラウザ（GitHub Pages）および GAS（`UrlFetchApp`）から YouTube 動画/音声ストリームを直接ダウンロードする実装は禁止（CORS・暗号化・利用規約上の制約）。ローカル音源/動画ファイルの読込・解析・Googleドライブ連携で実現する。
+
+---
+
+## 0. ベースライン現状（Base Commit: `794b271`）
+
+### ファイル構成
+* `index.html`: ステージプレイヤー、音程バー Canvas、ボーカルミキサー、検索/お気に入り/履歴タブ、設定モーダル
+* `styles.css`: ダークモードUIスタイル
+* `app.js`: YouTube IFrame/Data API、Web Audio API（ノイズゲート、ボイスチェンジ5種、エコー詳細、リバーブ、3バンドEQ、ソフトリミッター、録音、自己相関ピッチ検出）、GAS通信
+* `gas/Code.gs` / `gas/appsscript.json`: GAS バックエンド（`Favorites` / `History` シート）
+
+### 既知の問題・課題（本プランで解決対象）
+1. **スプレッドシート（GAS）連動が設定を入れても動かない / 失敗が見えない**
+   - `app.js` の `gasPost()` が `res.ok` のみ確認し、レスポンスJSON内の `data.status === 'ok'` を検証していないため、`{"status":"error", ...}` が返ってもUI上で成功扱いになる。
+   - `init()` の `syncFromGas(true)` がサイレント失敗するため、`gasStatusBadge` が実際の成否に関わらず `GAS連携中` 表示になる。
+   - PC・スマホ間で `localStorage` の設定（GAS URL / APIキー）を共有する手段がない。
+   - （既知バグ）`startMicrophone()` 内で `applyReverbLevel(state.reverbLevel)` が呼ばれていないため、起動直後のリバーブ湿音量が `0.0` になる。
+2. **PC利用時のエコーバック遅延（約42ms）による歌いにくさ**
+   - スマホは約5〜15msで返せるが、Windows PC のブラウザは OS の WASAPI Shared Mode を経由するため往復約 30〜45ms が物理的限界となる。生声（Dry音）の返しが 42ms 遅れると聴覚遅延効果で歌いづらくなる。
+3. **スマホ利用時に BGM 音量調整ができない**
+   - iOS Safari 等のモバイルブラウザは OS 制約により YouTube IFrame の `player.setVolume()` を無視する。
+4. **音源の事前解析・ボーカル抽出・お手本音程バー・ドライブ/ローカル保存**
+   - YouTube 再生だけでなく、音源ファイルを読み込んでボーカル抽出/カット、事前ピッチ解析（お手本バー）、Googleドライブ＋スプレッドシートでの楽曲リスト管理と端末へのローカルDLキャッシュ再生を実現したい。
+
+---
+
+## Phase 1：スプレッドシート(GAS)連動の不具合修正・診断・設定共有
+**優先度**: 最優先 / **難易度**: ★☆☆☆☆
+
+### 進捗チェックリスト
+- [x] `app.js`: `gasPost()` で `data.status !== 'ok'` の場合に例外を投げるよう修正
+- [x] `app.js`: `gasGet()` も含め、同期状態（`idle` / `syncing` / `ok` / `error`）を `gasStatusBadge` に正確に反映
+- [x] `app.js`: 設定モーダル「GAS接続テスト」で `action=list` の疎通＋`action=ping`／書き込みテスト（または詳細エラー理由の可視化）を行えるようにする
+- [x] `app.js`: 設定モーダルに「設定共有URLをコピー（PC→スマホ引継ぎ用）」機能を追加し、`init()` 時に URL ハッシュ（例: `#cfg=...`）から自動読込＆即座に `history.replaceState` でURLから消去する仕組みを実装
+- [x] `app.js`: `startMicrophone()` 内のパラメータ適用に `applyReverbLevel(state.reverbLevel)` を追加
+- [x] `gas/Code.gs`: `doGet` / `doPost` でエラー詳細・Spreadsheet連携状況（シート名・行数など）を診断返却できるように `action=diagnose` を追加
+
+### 実装仕様（Deterministic Spec）
+1. **GASエラー検証の徹底（`app.js`）**
+   - `gasPost(payload)` 内で `const data = await res.json();` を取得し、`if (!data || data.status !== 'ok') throw new Error(data?.message || 'GAS処理エラー');` を実行する。
+   - `gasUrl` 入力時に前後の空白除去および `/dev` URL 警告（末尾が `/dev` の場合は本人以外・CORSで失敗しやすいため `/exec` を促すバリデーション表示）を行う。
+   - `updateGasStatusUI(syncState)`: `'local'`（未設定）/ `'syncing'`（同期中）/ `'ok'`（連携OK）/ `'error'`（同期失敗・ホバーやクリックで再試行）を表示。
+2. **設定共有（PC ↔ スマホ）**
+   - 「設定共有リンクをコピー」ボタン押下時、`btoa(unescape(encodeURIComponent(JSON.stringify({ gasUrl, ytApiKey }))))` を `#cfg=<base64>` としてクリップボードへコピー（※ 注意書きとして「URLを知っている人にキーが読めるため個人間のみで使用すること」を明記）。
+   - `init()` の冒頭で `location.hash` が `#cfg=` で始まる場合、デコードして `localStorage` と `state` に保存し、`history.replaceState(null, '', location.pathname + location.search)` でハッシュを消す。
+3. **リバーブ初期値バグ修正（`app.js`）**
+   - `startMicrophone()` のパラメータ復元ブロックに `applyReverbLevel(state.reverbLevel);` を1行追加する。
+
+### 完了条件（Acceptance Criteria）
+* `node --check app.js` がエラーなしで終了し、`index.html` との DOM ID 不一致が 0 件であること。
+* 不正な GAS URL や GAS エラーレスポンス時に、誤って成功トーストが出ず、エラー内容とバッジ状態が正しく表示されること。
+* `#cfg=` リンクを別ブラウザで開くと設定が復元され、アドレスバーから `#cfg=` が消えること。
+
+---
+
+## Phase 2：PCエコーバック遅延対策（残響のみモニター）＆スマホBGM案内
+**優先度**: 高 / **難易度**: ★★☆☆☆
+
+### 進捗チェックリスト
+- [x] `index.html` / `styles.css` / `app.js`: マイク返しの出力モードを3択（`フルモニター(声+残響)` / `残響のみ(エコー・リバーブのみ返す)` / `モニターOFF(音程バーのみ)`）へ拡張
+- [x] `app.js`: Web Audio ルーティングを「モニター用経路」と「録音用経路（`recorderDest`）」に分離し、残響のみモニター時でも録音にはDry声を含められるようにする
+- [x] `app.js`: `audioCtx` の遅延が 25ms 超またはデスクトップ環境の場合に、`残響のみ` モードを推奨するガイド表示を追加
+- [x] `index.html` / `app.js`: モバイル環境判定時に YouTube IFrame の OS 音量制限の注意表示を出し、`micVolumeSlider` の上限を `200%` → `300%` に拡張（相対音量バランスを取りやすくする）
+
+### 実装仕様（Deterministic Spec）
+1. **オーディオグラフ改修（`app.js`）**
+   - 現状: `voiceOut` → `echoDry` + `delayNode` + `reverbConv` → `micMasterGain` → EQ → `limiter` → (`recDest`, `ctx.destination`)
+   - 改修後:
+     - `voiceOut` の Dry 経路を「モニター用 Dry ゲイン (`monitorDryGain`)」と「録音用 Dry ゲイン (`recDryGain`)」へ分岐、または EQ 後の出力の前段で `monitorMode` を制御する。
+     - 具体的には、エフェクト後の混合段を以下のように組むとシンプルかつ確実：
+       - `voiceOut` → `dryBranchGain` → `eqLowNode` ...（EQをVoiceOut直後に移動する方がエコー/リバーブにもEQが自然にかかる、または Dry/Wet を別バスでまとめる）
+       - 最も既存互換が高い構成:
+         - `voiceOut` → `echoDryGain` → `dryBus` → `monitorDryGain` → `monitorSum` → `ctx.destination`
+         - `voiceOut` → (`delayNode` / `reverbConv`) → `wetBus` → `monitorWetGain` → `monitorSum` → `ctx.destination`
+         - 録音バス: `dryBus` + `wetBus` → `recMasterGain` → EQ → `limiter` → `recDest`
+         - モニターバスにも EQ → `limiter` を通す場合は、`monitorDryGain` と `monitorWetGain` の合流先を `micMasterGain → eqLow → eqMid → eqHigh → limiter → ctx.destination` とし、`recDest` へは `dryBus(常に1.0)` + `wetBus` を別ライン（`recMasterGain` → `recLimiter`）で送る。
+     - `monitorMode` 値: `'full'`（`monitorDryGain=1, monitorWetGain=1`）、`'wetOnly'`（`monitorDryGain=0, monitorWetGain=1`）、`'off'`（`micMasterGain=0`）。
+     - 既存の `monitorToggle` チェックボックスは `monitorMode` セレクタ（セグメントボタン 3種）に置き換え、`localStorage`（`prefsVersion: 5`）で互換マイグレーションする。
+2. **スマホBGM制限案内＆マイクゲイン上限拡張**
+   - `const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);` で判定し、YouTube再生中かつ `isMobile` の場合、BGMスライダー下に「スマホではOS仕様上YouTube側音量を下げられません。本体音量でBGMを調整し、下のマイク音量でバランスを取ってください」と表示。
+   - `micVolumeSlider` の `max="300"` に変更し、`applyMicVolume` の上限クランプを `300` に更新。
+
+### 完了条件（Acceptance Criteria）
+* `残響のみ` モード選択時、スピーカー/イヤホンからはエコー・リバーブ成分のみが返り、Dry声の二重聴こえが発生しないこと。
+* 録音（`MediaRecorder`）結果には Dry 声とエフェクトの両方が含まれること。
+* `node --check app.js` および全 DOM ID チェックが通ること。
+
+---
+
+## Phase 3：ローカル音源・動画再生 ＋ スマホBGM音量制御 ＋ 簡易ボーカル分離 ＋ IndexedDB保存
+**優先度**: 中 / **難易度**: ★★★☆☆
+
+### 進捗チェックリスト
+- [x] `index.html` / `styles.css`: プレイヤー切替タブまたはモード切替（「YouTube」/「ローカル・保存済み音源」）を追加し、ファイル選択 / ドラッグ＆ドロップUIを実装
+- [x] `app.js`: ローカル音声/動画（MP3, WAV, M4A, OGG, MP4, WebM）を `<audio>` / `<video>` ＋ `MediaElementAudioSourceNode`（または `AudioBufferSourceNode`）で再生し、`bgmGainNode` 経由で **スマホでも確実に 0〜100% 音量調整** できるようにする
+- [x] `app.js`: Web Audio Mid/Side 処理による **リアルタイムボーカルモード切替**（`原曲` / `ボーカルカット(L-R)` / `ボーカル強調(Midバンドパス)`）を実装
+- [x] `app.js`: `IndexedDB` ラッパー（DB名: `gitkaraoke_media_db`, Store: `tracks`）を実装し、読み込んだ音源を端末内に保存・一覧表示・再再生・削除できるようにする
+
+### 実装仕様（Deterministic Spec）
+1. **統一 BGM オーディオグラフ（ローカル音源用）**
+   - `mediaEl`（`<audio>` または `<video>`）→ `mediaSource = ctx.createMediaElementSource(mediaEl)`
+   - **ボーカルモード分岐（ChannelSplitter(2) + ChannelMerger(2)）**:
+     - `splitter = ctx.createChannelSplitter(2)`
+     - `offVocal`（ボーカルカット）: `L * (+1)` + `R * (-1)` を加算したモノラル信号を L/R 両方へ出力（センター定位のボーカルを相殺）。さらに低音（<120Hz）のベースが消えないようローパス側（120Hz以下）の `L+R` を少し足すハイブリッドにするとカラオケ品質が向上する。
+     - `vocalFocus`（ボーカル強調）: `(L + R) * 0.5` → `highpass(180Hz)` → `lowpass(4500Hz)` で中音域を強調。
+     - `original`（原曲）: バイパス出力。
+   - 出力 → `bgmGainNode`（`0.0〜1.0`、`bgmVolumeSlider` で制御）→ `ctx.destination`
+   - **重要**: `AudioContext` はユーザー操作（再生ボタン等）で `resume()` し、iOS Safari でも `bgmGainNode` で確実に音量が変わるようにする。
+2. **IndexedDB スキーマ（`gitkaraoke_media_db` v1）**
+   - ObjectStore `tracks`（`keyPath: 'id'`）:
+     ```json
+     {
+       "id": "local_<timestamp>_<rand>",
+       "title": "曲名.mp3",
+       "mimeType": "audio/mpeg",
+       "blob": "<Blob>",
+       "duration": 240.5,
+       "sourceType": "local | drive",
+       "driveFileId": "",
+       "pitchTrack": null,
+       "createdAt": "ISO8601"
+     }
+     ```
+   - 既存の再生・一時停止・頭出しボタンおよびシークバーをローカルプレイヤーと共通制御する。
+
+### 完了条件（Acceptance Criteria）
+* MP3/M4A/MP4 ファイルを選択して再生でき、シーク・一時停止・頭出しが動作すること。
+* `bgmVolumeSlider` 変更時に `bgmGainNode.gain` が変化し、iOS/Android スマホでも音量が上下すること。
+* ボーカルカット（`L-R`）でセンターボーカルが減衰し、IndexedDB 保存後にページリロードしても再再生できること。
+
+---
+
+## Phase 4：楽曲の事前ピッチ解析＆カラオケ風「お手本音程バー」表示
+**優先度**: 中 / **難易度**: ★★★★☆
+
+### 進捗チェックリスト
+- [ ] `pitchWorker.js`（またはインライン Blob Worker）: `AudioBuffer` の PCM データを一定フレーム間隔（例: 20ms = 50fps）で自己相関 / YIN 風ピッチ検出し、`[{ t, midi }]` のお手本配列を生成
+- [ ] `app.js`: 解析前に簡易センター抽出（`(L+R)*0.5`＋ボーカル帯域バンドパス `120Hz〜1200Hz`）を適用して伴奏の影響を軽減した状態でピッチ解析を実行
+- [ ] `app.js`: 解析結果 `pitchTrack` を IndexedDB の該当トラックへ保存（2回目以降は再解析不要）
+- [ ] `app.js`: `drawPitchCanvas()` を拡張し、現在再生時刻（`currentTime`）を基準に「過去〜未来（例: 先2.5秒分）」の **お手本音程バー** を半透明のガイドバーとして描画し、その上に自分のリアルタイム声軌跡を重ねて表示
+
+### 実装仕様（Deterministic Spec）
+1. **解析データ形式（軽量JSON）**
+   - 時間刻み `dt = 0.04` 秒（25fps、3分の曲で4,500点、JSON約40KB程度と非常に軽量）。
+   - `pitchTrack`: `{ dt: 0.04, frames: [null, 60.2, 60.4, ...] }`（MIDIノート番号小数、無音/非有声音は `null`）。配列のみにすることでデータサイズを極小化する（GAS/スプレッドシート連携時の保存にも適する）。
+2. **解析パイプライン**
+   - 対象 `Blob` を `arrayBuffer()` → `audioCtx.decodeAudioData()` → `OfflineAudioContext` で ボーカル強調フィルタ（120Hz〜1200Hz バンドパス＋モノラル化）をかけて 16kHz〜22.05kHz へダウンサンプリング。
+   - ダウンサンプリング後の `Float32Array` を Worker へ Transferable 転送して非同期解析（UIフリーズ防止＋進捗 `%` 表示）。
+3. **Canvas 描画仕様**
+   - ローカル音源再生中かつ `pitchTrack` がある場合、プレイヘッド位置を画面幅の約 `55%`（中央寄り）に配置。
+   - 左側（過去）: 自分の声の軌跡 ＋ お手本バー
+   - 右側（未来 2.0〜2.5秒先まで）: これから歌う **お手本音程バー** を先読み表示（DAM/JOYSOUND風）。
+   - 自分の `smoothedMidi` と現在フレームのお手本 `guideMidi` の差が `±1.5` 半音以内なら判定ヒット演出（光彩強化）および簡易スコア表示を行う。
+
+### 完了条件（Acceptance Criteria）
+* 解析ボタン押下時、UIが固まらずに進捗が表示され、完了後に `pitchTrack` が IndexedDB に保存されること。
+* 再生に合わせて未来のお手本音程バーが右から左へ流れ、自分の声の軌跡と重なって比較できること。
+
+---
+
+## Phase 5：Googleドライブ＋スプレッドシート連携（クラウドライブラリ＆DLキャッシュ）
+**優先度**: 低〜中（発展フェーズ） / **難易度**: ★★★★★
+
+### 進捗チェックリスト
+- [ ] `gas/Code.gs`: クラウド楽曲リスト用シート `Library`（列: `trackId`, `title`, `artist`, `driveFileId`, `pitchJsonDriveId`, `duration`, `mimeType`, `updatedAt`）と CRUD API（`listLibrary`, `addLibraryTrack`, `deleteLibraryTrack`）を追加
+- [ ] `README.md`: Google Cloud Console での **Google Drive API 有効化** ＆ OAuth 2.0 クライアントID（JavaScript生成元: GitHub Pages URL）設定手順を追記
+- [ ] `index.html` / `app.js`: Google Identity Services（GIS）によるブラウザ直接ログイン（Drive API `drive.file` スコープ）を実装
+- [ ] `app.js`:
+  - ローカルで読み込んだ/解析した音源や `pitchTrack` JSON を **Googleドライブへアップロード＆スプレッドシート `Library` へ登録**
+  - スプレッドシートの `Library`（または過去の履歴）から曲を選び、**Googleドライブから音源＋解析JSONをダウンロードして端末の IndexedDB へキャッシュ保存＆再生**
+- [ ] （オプション）`tools/prepare_track.py`: PCローカルで手元動画/音声から AI ボーカル分離（例: `demucs`）＋高精度ピッチJSON生成を行い、Googleドライブ連携用パッケージを出力する補助スクリプト仕様を整理
+
+### アーキテクチャ設計（なぜ GAS 経由でバイナリ転送しないか）
+* GAS Webアプリはレスポンスサイズ制限（50MB）・実行時間制限・CORS/Base64肥大化のため、**数十MBのMP3/MP4を直接中継する用途には不向き**。
+* そのため役割を明確に分離する：
+  * **スプレッドシート（GAS）**: メタデータ台帳（曲名、Drive File ID、解析JSONのDrive File ID、履歴・お気に入り）。
+  * **Googleドライブ（ブラウザから GIS + Drive API REST 直接通信）**: 音声ファイル本体と解析済み `pitchTrack.json` のアップロード／ダウンロード。
+  * **端末ローカル（IndexedDB）**: ダウンロードした音源と `pitchTrack` のキャッシュ保存（2回目以降は通信ゼロ・オフライン即再生）。
+
+### 完了条件（Acceptance Criteria）
+* スプレッドシートの `Library` シートに保存された楽曲一覧が、PC・スマホ両方のブラウザに表示されること。
+* 「DLしてキャッシュ」または「再生」を押すと Googleドライブから音源と解析JSONが取得され、IndexedDB に保存されてオフラインでも再生＋お手本音程バー表示できること。

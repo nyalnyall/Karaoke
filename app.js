@@ -18,6 +18,15 @@
   const MAX_MIDI = 84; // C6 (~1046.50 Hz)
   const PITCH_HISTORY_LEN = 220;
 
+  const MEDIA_DB_NAME = 'gitkaraoke_media_db';
+  const MEDIA_DB_VERSION = 1;
+  const MEDIA_STORE_NAME = 'tracks';
+  const VOCAL_MODE_LABELS = {
+    original: '原曲',
+    offVocal: 'ボーカルカット',
+    vocalFocus: 'ボーカル強調',
+  };
+
   const EQ_PRESETS = {
     flat:    { label: 'フラット',  low:  0, mid:  0, high:  0 },
     vocal:   { label: 'ボーカル',  low: -2, mid:  4, high:  3 },
@@ -46,12 +55,27 @@
     echoFeedback: 35,
     voicePreset: 'normal',
     lowLatencyMode: false,
-    monitorEnabled: true,
+    monitorMode: 'full', // 'full' | 'wetOnly' | 'off'
+    isMobile: /iPhone|iPad|iPod|Android/i.test(navigator.userAgent),
 
     // YouTube IFrame API
     ytApiReady: false,
     ytPlayer: null,
     pendingVideoId: null,
+
+    // Local Media & BGM Web Audio (persistent across mic toggles)
+    playerMode: 'youtube', // 'youtube' | 'local'
+    localTracks: [],
+    currentLocalTrack: null,
+    currentObjectUrl: null,
+    vocalMode: 'original', // 'original' | 'offVocal' | 'vocalFocus'
+    isSeekingLocal: false,
+    bgmAudioCtx: null,
+    bgmMediaSource: null,
+    bgmOrigGain: null,
+    bgmCutGain: null,
+    bgmFocusGain: null,
+    bgmMasterGain: null,
 
     // Web Audio API
     micActive: false,
@@ -66,8 +90,12 @@
     delayNode: null,
     echoFilter: null,
     echoFeedbackGain: null,
+    monitorDryGain: null,
+    monitorWetGain: null,
     micMasterGain: null,
+    recMasterGain: null,
     safetyLimiter: null,
+    recSafetyLimiter: null,
     activeVoiceNodes: [],
     activeOscillators: [],
 
@@ -114,6 +142,15 @@
 
     // Player
     playerPlaceholder: document.getElementById('playerPlaceholder'),
+    localMediaStage: document.getElementById('localMediaStage'),
+    localMediaEl: document.getElementById('localMediaEl'),
+    localAudioPoster: document.getElementById('localAudioPoster'),
+    localPosterTitle: document.getElementById('localPosterTitle'),
+    localPosterBadge: document.getElementById('localPosterBadge'),
+    localTransportPanel: document.getElementById('localTransportPanel'),
+    localSeekSlider: document.getElementById('localSeekSlider'),
+    localTimeDisplay: document.getElementById('localTimeDisplay'),
+    vocalModeGroup: document.getElementById('vocalModeGroup'),
     nowPlayingMeta: document.getElementById('nowPlayingMeta'),
     playBtn: document.getElementById('playBtn'),
     pauseBtn: document.getElementById('pauseBtn'),
@@ -132,11 +169,13 @@
     // Mixer
     micToggleBtn: document.getElementById('micToggleBtn'),
     lowLatencyToggle: document.getElementById('lowLatencyToggle'),
-    monitorToggle: document.getElementById('monitorToggle'),
+    monitorModeGroup: document.getElementById('monitorModeGroup'),
+    latencyRecommendNote: document.getElementById('latencyRecommendNote'),
     audioLatencyBadge: document.getElementById('audioLatencyBadge'),
     mixerLevelFill: document.getElementById('mixerLevelFill'),
     bgmVolumeSlider: document.getElementById('bgmVolumeSlider'),
     bgmVolumeValue: document.getElementById('bgmVolumeValue'),
+    mobileBgmNotice: document.getElementById('mobileBgmNotice'),
     micVolumeSlider: document.getElementById('micVolumeSlider'),
     micVolumeValue: document.getElementById('micVolumeValue'),
     echoSlider: document.getElementById('echoSlider'),
@@ -161,11 +200,16 @@
     historyList: document.getElementById('historyList'),
     favCountBadge: document.getElementById('favCountBadge'),
     historyCountBadge: document.getElementById('historyCountBadge'),
+    localCountBadge: document.getElementById('localCountBadge'),
     favSyncNote: document.getElementById('favSyncNote'),
     historySyncNote: document.getElementById('historySyncNote'),
     refreshGasBtn1: document.getElementById('refreshGasBtn1'),
     refreshGasBtn2: document.getElementById('refreshGasBtn2'),
     clearHistoryBtn: document.getElementById('clearHistoryBtn'),
+    localDropZone: document.getElementById('localDropZone'),
+    localFileInput: document.getElementById('localFileInput'),
+    selectLocalFilesBtn: document.getElementById('selectLocalFilesBtn'),
+    localTracksList: document.getElementById('localTracksList'),
 
     // Settings Modal
     settingsModal: document.getElementById('settingsModal'),
@@ -176,8 +220,10 @@
     ytApiKeyInput: document.getElementById('ytApiKeyInput'),
     toggleApiKeyVisBtn: document.getElementById('toggleApiKeyVisBtn'),
     gasUrlInput: document.getElementById('gasUrlInput'),
+    gasUrlWarning: document.getElementById('gasUrlWarning'),
     testGasBtn: document.getElementById('testGasBtn'),
     gasTestResult: document.getElementById('gasTestResult'),
+    copyShareConfigBtn: document.getElementById('copyShareConfigBtn'),
 
     toastContainer: document.getElementById('toastContainer'),
 
@@ -405,6 +451,14 @@
   function loadSong(song) {
     if (!song || !song.videoId) return;
 
+    state.playerMode = 'youtube';
+    state.currentLocalTrack = null;
+    if (dom.localMediaEl && !dom.localMediaEl.paused) {
+      dom.localMediaEl.pause();
+    }
+    if (dom.localMediaStage) dom.localMediaStage.hidden = true;
+    if (dom.localTransportPanel) dom.localTransportPanel.hidden = true;
+
     state.currentSong = {
       videoId: song.videoId,
       title: song.title || `YouTube動画 (${song.videoId})`,
@@ -419,11 +473,19 @@
     dom.favoriteCurrentBtn.disabled = false;
     dom.saveHistoryBtn.disabled = false;
 
+    updateMobileBgmNotice();
     updateNowPlayingUI();
     mountOrLoadPlayer(song.videoId);
   }
 
   function updateNowPlayingUI() {
+    if (state.playerMode === 'local' && state.currentLocalTrack) {
+      dom.nowPlayingMeta.textContent = `📁 ${state.currentLocalTrack.title}`;
+      dom.favoriteCurrentBtn.classList.remove('favorited');
+      dom.favoriteCurrentBtn.textContent = '☆ お気に入り登録';
+      return;
+    }
+
     if (!state.currentSong) {
       dom.nowPlayingMeta.textContent = '曲が選択されていません';
       dom.favoriteCurrentBtn.classList.remove('favorited');
@@ -435,6 +497,424 @@
     const isFav = state.favorites.some((f) => f.videoId === state.currentSong.videoId);
     dom.favoriteCurrentBtn.classList.toggle('favorited', isFav);
     dom.favoriteCurrentBtn.textContent = isFav ? '★ お気に入り済' : '☆ お気に入り登録';
+  }
+
+  /* =========================================================================
+   * Local Media Player, Vocal Separation (Mid/Side), & IndexedDB Storage
+   * ========================================================================= */
+  function formatMediaTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '00:00';
+    const total = Math.floor(sec);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function openMediaDb() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) {
+        reject(new Error('このブラウザは IndexedDB に対応していません'));
+        return;
+      }
+      const req = indexedDB.open(MEDIA_DB_NAME, MEDIA_DB_VERSION);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(MEDIA_STORE_NAME)) {
+          db.createObjectStore(MEDIA_STORE_NAME, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB を開けませんでした'));
+    });
+  }
+
+  async function dbGetAllTrackMetas() {
+    const db = await openMediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
+      const store = tx.objectStore(MEDIA_STORE_NAME);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const rows = Array.isArray(req.result) ? req.result : [];
+        const metas = rows
+          .map((r) => ({
+            id: r.id,
+            title: r.title,
+            mimeType: r.mimeType || 'audio/mpeg',
+            duration: Number(r.duration) || 0,
+            sizeBytes: r.blob ? r.blob.size : 0,
+            sourceType: r.sourceType || 'local',
+            driveFileId: r.driveFileId || '',
+            hasPitchTrack: Boolean(r.pitchTrack),
+            createdAt: r.createdAt || '',
+          }))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        resolve(metas);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function dbGetTrackById(id) {
+    const db = await openMediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
+      const req = tx.objectStore(MEDIA_STORE_NAME).get(id);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function dbPutTrack(record) {
+    const db = await openMediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
+      tx.objectStore(MEDIA_STORE_NAME).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function dbDeleteTrack(id) {
+    const db = await openMediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
+      tx.objectStore(MEDIA_STORE_NAME).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  function probeMediaDuration(blob) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(blob);
+      const probe = document.createElement('video');
+      probe.preload = 'metadata';
+      const cleanup = (dur) => {
+        URL.revokeObjectURL(url);
+        resolve(Number.isFinite(dur) ? dur : 0);
+      };
+      const timer = setTimeout(() => cleanup(0), 4000);
+      probe.onloadedmetadata = () => {
+        clearTimeout(timer);
+        cleanup(probe.duration);
+      };
+      probe.onerror = () => {
+        clearTimeout(timer);
+        cleanup(0);
+      };
+      probe.src = url;
+    });
+  }
+
+  function ensureBgmAudioGraph() {
+    if (state.bgmAudioCtx) {
+      if (state.bgmAudioCtx.state === 'suspended') {
+        state.bgmAudioCtx.resume().catch(() => {});
+      }
+      return state.bgmAudioCtx;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioCtx({ latencyHint: 'playback' });
+    const source = ctx.createMediaElementSource(dom.localMediaEl);
+    const splitter = ctx.createChannelSplitter(2);
+
+    const origGain = ctx.createGain();
+    const cutGain = ctx.createGain();
+    const focusGain = ctx.createGain();
+    const masterGain = ctx.createGain();
+
+    // Original path
+    source.connect(origGain);
+    origGain.connect(masterGain);
+
+    // Vocal Cut path: (L - R) above 130Hz + (L + R)*0.5 below 130Hz to retain bass
+    source.connect(splitter);
+    const invR = ctx.createGain();
+    invR.gain.value = -1.0;
+    const sideHP = ctx.createBiquadFilter();
+    sideHP.type = 'highpass';
+    sideHP.frequency.value = 130;
+
+    splitter.connect(sideHP, 0);
+    splitter.connect(invR, 1);
+    invR.connect(sideHP);
+    sideHP.connect(cutGain);
+
+    const bassSum = ctx.createGain();
+    bassSum.gain.value = 0.5;
+    const bassLP = ctx.createBiquadFilter();
+    bassLP.type = 'lowpass';
+    bassLP.frequency.value = 130;
+
+    splitter.connect(bassSum, 0);
+    splitter.connect(bassSum, 1);
+    bassSum.connect(bassLP);
+    bassLP.connect(cutGain);
+    cutGain.connect(masterGain);
+
+    // Vocal Focus path: (L + R)*0.5 bandpass 180Hz..4500Hz + 2kHz presence boost
+    const midSum = ctx.createGain();
+    midSum.gain.value = 0.5;
+    const focusHP = ctx.createBiquadFilter();
+    focusHP.type = 'highpass';
+    focusHP.frequency.value = 180;
+    const focusLP = ctx.createBiquadFilter();
+    focusLP.type = 'lowpass';
+    focusLP.frequency.value = 4500;
+    const focusPeak = ctx.createBiquadFilter();
+    focusPeak.type = 'peaking';
+    focusPeak.frequency.value = 2000;
+    focusPeak.Q.value = 0.9;
+    focusPeak.gain.value = 4;
+
+    splitter.connect(midSum, 0);
+    splitter.connect(midSum, 1);
+    midSum.connect(focusHP);
+    focusHP.connect(focusLP);
+    focusLP.connect(focusPeak);
+    focusPeak.connect(focusGain);
+    focusGain.connect(masterGain);
+
+    masterGain.connect(ctx.destination);
+
+    state.bgmAudioCtx = ctx;
+    state.bgmMediaSource = source;
+    state.bgmOrigGain = origGain;
+    state.bgmCutGain = cutGain;
+    state.bgmFocusGain = focusGain;
+    state.bgmMasterGain = masterGain;
+
+    applyVocalMode(state.vocalMode);
+    applyBgmVolume(state.bgmVolume);
+    return ctx;
+  }
+
+  function applyVocalMode(mode) {
+    const valid = ['original', 'offVocal', 'vocalFocus'].includes(mode) ? mode : 'original';
+    state.vocalMode = valid;
+    saveMixerPrefs();
+
+    if (dom.vocalModeGroup) {
+      dom.vocalModeGroup.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.vocalMode === valid);
+      });
+    }
+    if (dom.localPosterBadge) {
+      dom.localPosterBadge.textContent = VOCAL_MODE_LABELS[valid] || '原曲';
+    }
+
+    if (state.bgmAudioCtx && state.bgmOrigGain && state.bgmCutGain && state.bgmFocusGain) {
+      const now = state.bgmAudioCtx.currentTime;
+      state.bgmOrigGain.gain.setTargetAtTime(valid === 'original' ? 1.0 : 0.0, now, 0.02);
+      state.bgmCutGain.gain.setTargetAtTime(valid === 'offVocal' ? 1.0 : 0.0, now, 0.02);
+      state.bgmFocusGain.gain.setTargetAtTime(valid === 'vocalFocus' ? 1.0 : 0.0, now, 0.02);
+    }
+  }
+
+  async function refreshLocalTracksList() {
+    try {
+      state.localTracks = await dbGetAllTrackMetas();
+      renderLocalTracks();
+    } catch (err) {
+      console.warn('IndexedDB read failed:', err);
+    }
+  }
+
+  async function importLocalFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) =>
+      /^(audio|video)\//.test(f.type) || /\.(mp3|m4a|wav|ogg|aac|flac|mp4|webm|mov)$/i.test(f.name)
+    );
+    if (files.length === 0) {
+      showToast('音声または動画ファイルを選択してください。', 'error');
+      return;
+    }
+
+    let firstSavedId = null;
+    for (const file of files) {
+      const duration = await probeMediaDuration(file);
+      const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const record = {
+        id,
+        title: file.name.replace(/\.[^.]+$/, '') || file.name,
+        fileName: file.name,
+        mimeType: file.type || 'audio/mpeg',
+        blob: file,
+        duration,
+        sourceType: 'local',
+        driveFileId: '',
+        pitchTrack: null,
+        createdAt: new Date().toISOString(),
+      };
+      await dbPutTrack(record);
+      if (!firstSavedId) firstSavedId = id;
+    }
+
+    await refreshLocalTracksList();
+    showToast(`${files.length}件の音源を端末(IndexedDB)に保存しました！`, 'success');
+    if (firstSavedId && files.length === 1) {
+      await loadLocalTrack(firstSavedId);
+    }
+  }
+
+  async function loadLocalTrack(trackId) {
+    try {
+      const record = await dbGetTrackById(trackId);
+      if (!record || !record.blob) {
+        showToast('音源データが見つかりませんでした。', 'error');
+        return;
+      }
+
+      // Pause YouTube if currently active
+      if (state.ytPlayer && typeof state.ytPlayer.pauseVideo === 'function') {
+        try {
+          state.ytPlayer.pauseVideo();
+        } catch {
+          // Ignore YT pause error before ready
+        }
+      }
+
+      state.playerMode = 'local';
+      state.currentLocalTrack = {
+        id: record.id,
+        title: record.title,
+        mimeType: record.mimeType || 'audio/mpeg',
+        duration: record.duration || 0,
+      };
+      state.currentSong = null;
+
+      if (state.currentObjectUrl) {
+        URL.revokeObjectURL(state.currentObjectUrl);
+        state.currentObjectUrl = null;
+      }
+      const objUrl = URL.createObjectURL(record.blob);
+      state.currentObjectUrl = objUrl;
+
+      ensureBgmAudioGraph();
+      dom.localMediaEl.volume = 1.0;
+      dom.localMediaEl.src = objUrl;
+
+      const isVideo = (record.mimeType || '').startsWith('video/');
+      dom.playerPlaceholder.classList.add('hidden');
+      dom.localMediaStage.hidden = false;
+      dom.localTransportPanel.hidden = false;
+      dom.localAudioPoster.hidden = isVideo;
+      dom.localPosterTitle.textContent = record.title;
+      dom.localPosterBadge.textContent = VOCAL_MODE_LABELS[state.vocalMode] || '原曲';
+
+      dom.playBtn.disabled = false;
+      dom.pauseBtn.disabled = false;
+      dom.rewindBtn.disabled = false;
+      dom.favoriteCurrentBtn.disabled = true;
+      dom.saveHistoryBtn.disabled = true;
+
+      dom.localSeekSlider.value = '0';
+      dom.localTimeDisplay.textContent = `00:00 / ${formatMediaTime(record.duration)}`;
+
+      updateMobileBgmNotice();
+      updateNowPlayingUI();
+
+      if (state.bgmAudioCtx && state.bgmAudioCtx.state === 'suspended') {
+        await state.bgmAudioCtx.resume();
+      }
+      await dom.localMediaEl.play().catch((playErr) => {
+        console.warn('Auto-play prevented:', playErr);
+      });
+    } catch (err) {
+      console.error('loadLocalTrack error:', err);
+      showToast(`ローカル音源の読込に失敗しました: ${err.message}`, 'error');
+    }
+  }
+
+  async function deleteLocalTrack(trackId) {
+    if (!window.confirm('このローカル音源を端末から削除しますか？')) return;
+    try {
+      await dbDeleteTrack(trackId);
+      if (state.currentLocalTrack && state.currentLocalTrack.id === trackId) {
+        dom.localMediaEl.pause();
+        dom.localMediaEl.removeAttribute('src');
+        if (state.currentObjectUrl) {
+          URL.revokeObjectURL(state.currentObjectUrl);
+          state.currentObjectUrl = null;
+        }
+        state.currentLocalTrack = null;
+        state.playerMode = 'youtube';
+        dom.localMediaStage.hidden = true;
+        dom.localTransportPanel.hidden = true;
+        dom.playerPlaceholder.classList.remove('hidden');
+        updateNowPlayingUI();
+        updateMobileBgmNotice();
+      }
+      await refreshLocalTracksList();
+      showToast('ローカル音源を削除しました。', 'info');
+    } catch (err) {
+      showToast(`削除エラー: ${err.message}`, 'error');
+    }
+  }
+
+  function renderLocalTracks() {
+    if (!dom.localTracksList || !dom.localCountBadge) return;
+    dom.localCountBadge.textContent = String(state.localTracks.length);
+    dom.localTracksList.innerHTML = '';
+
+    if (state.localTracks.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-msg';
+      empty.textContent = '保存されたローカル音源はまだありません';
+      dom.localTracksList.appendChild(empty);
+      return;
+    }
+
+    state.localTracks.forEach((track) => {
+      const item = document.createElement('div');
+      item.className = 'song-item';
+
+      const iconBox = document.createElement('div');
+      iconBox.className = 'song-thumb';
+      iconBox.style.display = 'grid';
+      iconBox.style.placeItems = 'center';
+      iconBox.style.fontSize = '1.35rem';
+      iconBox.textContent = (track.mimeType || '').startsWith('video/') ? '🎬' : '🎵';
+
+      const info = document.createElement('div');
+      info.className = 'song-info';
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'song-title';
+      titleEl.textContent = track.title;
+
+      const sizeMb = (track.sizeBytes / (1024 * 1024)).toFixed(1);
+      const durText = track.duration > 0 ? formatMediaTime(track.duration) : '--:--';
+      const subEl = document.createElement('div');
+      subEl.className = 'song-sub';
+      subEl.textContent = `${durText} • ${sizeMb} MB`;
+
+      info.appendChild(titleEl);
+      info.appendChild(subEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'song-item-actions';
+
+      const playButton = document.createElement('button');
+      playButton.type = 'button';
+      playButton.className = 'btn btn-xs btn-primary';
+      playButton.textContent = '▶ 歌う';
+      playButton.addEventListener('click', () => loadLocalTrack(track.id));
+      actions.appendChild(playButton);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-xs btn-danger-outline';
+      delBtn.textContent = '削除';
+      delBtn.addEventListener('click', () => deleteLocalTrack(track.id));
+      actions.appendChild(delBtn);
+
+      item.appendChild(iconBox);
+      item.appendChild(info);
+      item.appendChild(actions);
+      dom.localTracksList.appendChild(item);
+    });
   }
 
   /* =========================================================================
@@ -552,10 +1032,29 @@
     return curve;
   }
 
+  function updateLatencyRecommendNote(totalMs = 0) {
+    if (!dom.latencyRecommendNote) return;
+    const shouldRecommend =
+      state.micActive &&
+      state.monitorMode === 'full' &&
+      (totalMs > 25 || !state.isMobile);
+    if (shouldRecommend) {
+      dom.latencyRecommendNote.hidden = false;
+      dom.latencyRecommendNote.textContent =
+        totalMs > 25
+          ? `💡 出力遅延が約${totalMs}msのため「残響のみ」モニターにすると歌いやすくなります`
+          : '💡 PC環境では「残響のみ」モニターにすると自分の生声と遅延がぶつかりません';
+    } else {
+      dom.latencyRecommendNote.hidden = true;
+      dom.latencyRecommendNote.textContent = '';
+    }
+  }
+
   function updateLatencyBadge() {
     if (!state.micActive || !state.audioCtx) {
       dom.audioLatencyBadge.className = 'latency-badge';
       dom.audioLatencyBadge.textContent = '遅延: 待機中';
+      updateLatencyRecommendNote(0);
       return;
     }
 
@@ -566,6 +1065,7 @@
     if (totalMs <= 0) {
       dom.audioLatencyBadge.className = 'latency-badge good';
       dom.audioLatencyBadge.textContent = state.lowLatencyMode ? '超低遅延モード' : '標準モード';
+      updateLatencyRecommendNote(0);
       return;
     }
 
@@ -580,6 +1080,7 @@
     } else {
       dom.audioLatencyBadge.textContent = `出力遅延: 約${totalMs}ms`;
     }
+    updateLatencyRecommendNote(totalMs);
   }
 
   async function startMicrophone() {
@@ -673,10 +1174,7 @@
       const reverbWet = ctx.createGain();
       reverbWet.gain.value = 0.0;
 
-      // Master vocal gain
-      const micMaster = ctx.createGain();
-
-      // EQ nodes (3-band): micMaster → eqLow → eqMid → eqHigh → limiter
+      // EQ nodes (3-band): placed right after voiceOut so both monitor & recording share the same EQ
       const eqLowNode = ctx.createBiquadFilter();
       eqLowNode.type = 'lowshelf';
       eqLowNode.frequency.value = 150;
@@ -693,37 +1191,60 @@
       eqHighNode.frequency.value = 5000;
       eqHighNode.gain.value = state.eqHigh;
 
-      // Zero-latency soft limiter
+      voiceOut.connect(eqLowNode);
+      eqLowNode.connect(eqMidNode);
+      eqMidNode.connect(eqHighNode);
+
+      // Dry / Wet buses for Monitor vs Recording separation
+      const dryBus = ctx.createGain();
+      dryBus.gain.value = 1.0;
+      const wetBus = ctx.createGain();
+      wetBus.gain.value = 1.0;
+
+      // Monitor gains (Full / Wet-Only / OFF)
+      const monitorDryGain = ctx.createGain();
+      const monitorWetGain = ctx.createGain();
+      const micMaster = ctx.createGain();
       const limiter = ctx.createWaveShaper();
       limiter.curve = createZeroLatencyLimiterCurve();
       limiter.oversample = 'none';
 
-      // Recorder destination (captures limiter output)
+      // Recording bus (always captures Dry + Wet regardless of monitorMode)
+      const recMaster = ctx.createGain();
+      const recLimiter = ctx.createWaveShaper();
+      recLimiter.curve = createZeroLatencyLimiterCurve();
+      recLimiter.oversample = 'none';
       const recDest = ctx.createMediaStreamDestination();
 
-      // Wire echo & reverb into master
-      voiceOut.connect(echoDry);
-      echoDry.connect(micMaster);
+      // Wire EQ output into Dry, Echo, and Reverb -> Buses
+      eqHighNode.connect(echoDry);
+      echoDry.connect(dryBus);
 
-      voiceOut.connect(delayNode);
+      eqHighNode.connect(delayNode);
       delayNode.connect(echoFilter);
       echoFilter.connect(echoWet);
-      echoWet.connect(micMaster);
+      echoWet.connect(wetBus);
 
       echoFilter.connect(echoFeedback);
       echoFeedback.connect(delayNode);
 
-      voiceOut.connect(reverbConv);
+      eqHighNode.connect(reverbConv);
       reverbConv.connect(reverbWet);
-      reverbWet.connect(micMaster);
+      reverbWet.connect(wetBus);
 
-      // Wire master → EQ chain → limiter → outputs
-      micMaster.connect(eqLowNode);
-      eqLowNode.connect(eqMidNode);
-      eqMidNode.connect(eqHighNode);
-      eqHighNode.connect(limiter);
-      limiter.connect(recDest);
+      // Wire Monitor path -> destination
+      dryBus.connect(monitorDryGain);
+      monitorDryGain.connect(micMaster);
+      wetBus.connect(monitorWetGain);
+      monitorWetGain.connect(micMaster);
+      micMaster.connect(limiter);
       limiter.connect(ctx.destination);
+
+      // Wire Recording path -> recDest
+      dryBus.connect(recMaster);
+      wetBus.connect(recMaster);
+      recMaster.connect(recLimiter);
+      recLimiter.connect(recDest);
 
       // Store audio graph references
       state.mediaStream = stream;
@@ -740,11 +1261,15 @@
       state.echoWetGain = echoWet;
       state.reverbNode = reverbConv;
       state.reverbWetGain = reverbWet;
+      state.monitorDryGain = monitorDryGain;
+      state.monitorWetGain = monitorWetGain;
       state.micMasterGain = micMaster;
+      state.recMasterGain = recMaster;
       state.eqLowNode = eqLowNode;
       state.eqMidNode = eqMidNode;
       state.eqHighNode = eqHighNode;
       state.safetyLimiter = limiter;
+      state.recSafetyLimiter = recLimiter;
       state.recorderDest = recDest;
       state.pitchBuffer = new Float32Array(analyser.fftSize);
       state.corrBuffer = new Float32Array(analyser.fftSize);
@@ -755,7 +1280,13 @@
       applyEchoLevel(state.echoLevel);
       applyEchoFeedback(state.echoFeedback);
       applyEchoDelay(state.echoDelay);
+      applyReverbLevel(state.reverbLevel);
       applyReverbDecay(state.reverbDecay);
+      applyMonitorMode(state.monitorMode);
+
+    if (['original', 'offVocal', 'vocalFocus'].includes(prefs.vocalMode)) {
+      applyVocalMode(prefs.vocalMode);
+    }
       applyMicVolume(state.micVolume);
 
       updateMicUI(true);
@@ -806,11 +1337,15 @@
     state.echoFeedbackGain = null;
     state.reverbNode = null;
     state.reverbWetGain = null;
+    state.monitorDryGain = null;
+    state.monitorWetGain = null;
     state.micMasterGain = null;
+    state.recMasterGain = null;
     state.eqLowNode = null;
     state.eqMidNode = null;
     state.eqHighNode = null;
     state.safetyLimiter = null;
+    state.recSafetyLimiter = null;
     state.recorderDest = null;
     state.noiseGateOpen = false;
 
@@ -1028,23 +1563,52 @@
   }
 
   function applyMicVolume(percent) {
-    const p = Math.max(0, Math.min(200, Number(percent) || 0));
+    const p = Math.max(0, Math.min(300, Number(percent) || 0));
     state.micVolume = p;
     dom.micVolumeSlider.value = String(p);
-    dom.micVolumeValue.textContent = state.monitorEnabled ? `${p}%` : 'OFF (音程のみ)';
+    dom.micVolumeValue.textContent = state.monitorMode === 'off' ? `${p}% (モニターOFF)` : `${p}%`;
     saveMixerPrefs();
 
-    if (state.audioCtx && state.micMasterGain) {
+    if (state.audioCtx) {
       const now = state.audioCtx.currentTime;
-      const targetGain = state.monitorEnabled ? p / 100 : 0;
-      state.micMasterGain.gain.setTargetAtTime(targetGain, now, 0.015);
+      const gainVal = p / 100;
+      if (state.micMasterGain) {
+        const monitorTarget = state.monitorMode === 'off' ? 0 : gainVal;
+        state.micMasterGain.gain.setTargetAtTime(monitorTarget, now, 0.015);
+      }
+      if (state.recMasterGain) {
+        state.recMasterGain.gain.setTargetAtTime(gainVal, now, 0.015);
+      }
     }
   }
 
-  function applyMonitorEnabled(enabled) {
-    state.monitorEnabled = Boolean(enabled);
-    dom.monitorToggle.checked = state.monitorEnabled;
+  function applyMonitorMode(mode) {
+    const valid = ['full', 'wetOnly', 'off'].includes(mode) ? mode : 'full';
+    state.monitorMode = valid;
+
+    if (dom.monitorModeGroup) {
+      dom.monitorModeGroup.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.monitorMode === valid);
+      });
+    }
+
+    if (state.audioCtx && state.monitorDryGain && state.monitorWetGain) {
+      const now = state.audioCtx.currentTime;
+      state.monitorDryGain.gain.setTargetAtTime(valid === 'full' ? 1.0 : 0.0, now, 0.015);
+      state.monitorWetGain.gain.setTargetAtTime(valid === 'off' ? 0.0 : 1.0, now, 0.015);
+    }
+
+    if (valid === 'wetOnly' && state.echoLevel === 0 && state.reverbLevel === 0) {
+      showToast('「残響のみ」モードはエコーまたはリバーブが1%以上のときに残響音が返ります。', 'info');
+    }
+
     applyMicVolume(state.micVolume);
+    updateLatencyBadge();
+  }
+
+  function updateMobileBgmNotice() {
+    if (!dom.mobileBgmNotice) return;
+    dom.mobileBgmNotice.hidden = !state.isMobile || state.playerMode === 'local';
   }
 
   async function applyLowLatencyMode(enabled) {
@@ -1187,6 +1751,9 @@
 
     if (state.ytPlayer && typeof state.ytPlayer.setVolume === 'function') {
       state.ytPlayer.setVolume(p);
+    }
+    if (state.bgmAudioCtx && state.bgmMasterGain) {
+      state.bgmMasterGain.gain.setTargetAtTime(p / 100, state.bgmAudioCtx.currentTime, 0.02);
     }
   }
 
@@ -1537,38 +2104,74 @@
   /* =========================================================================
    * GAS Backend Integration (CORS-free text/plain POST + GET)
    * ========================================================================= */
-  function updateGasStatusUI() {
-    if (state.gasUrl) {
-      dom.gasStatusBadge.className = 'status-pill status-gas';
-      dom.gasStatusBadge.textContent = 'GAS連携中';
-      dom.favSyncNote.textContent = 'Googleスプレッドシートと同期';
-      dom.historySyncNote.textContent = 'Googleスプレッドシートと同期';
-    } else {
+  function updateGasStatusUI(syncState = null, errorMessage = '') {
+    if (!state.gasUrl) {
       dom.gasStatusBadge.className = 'status-pill status-local';
       dom.gasStatusBadge.textContent = 'ローカル保存';
+      dom.gasStatusBadge.title = 'GAS未設定のためブラウザ内に保存';
       dom.favSyncNote.textContent = 'GAS未設定のためブラウザ内に保存';
       dom.historySyncNote.textContent = 'GAS未設定のためブラウザ内に保存';
+      return;
     }
+
+    if (syncState === 'syncing') {
+      dom.gasStatusBadge.className = 'status-pill status-syncing';
+      dom.gasStatusBadge.textContent = 'GAS同期中...';
+      dom.gasStatusBadge.title = 'スプレッドシートと通信しています';
+      return;
+    }
+
+    if (syncState === 'error') {
+      dom.gasStatusBadge.className = 'status-pill status-error';
+      dom.gasStatusBadge.textContent = 'GAS同期失敗';
+      dom.gasStatusBadge.title = errorMessage || 'スプレッドシートとの通信に失敗しました';
+      const note = errorMessage ? `同期失敗: ${errorMessage}` : 'スプレッドシートとの同期に失敗しました';
+      dom.favSyncNote.textContent = note;
+      dom.historySyncNote.textContent = note;
+      return;
+    }
+
+    dom.gasStatusBadge.className = 'status-pill status-gas';
+    dom.gasStatusBadge.textContent = syncState === 'ok' ? 'GAS連携OK' : 'GAS連携中';
+    dom.gasStatusBadge.title = 'Googleスプレッドシートと同期';
+    dom.favSyncNote.textContent = 'Googleスプレッドシートと同期';
+    dom.historySyncNote.textContent = 'Googleスプレッドシートと同期';
   }
 
-  async function gasGet(action = 'list') {
-    if (!state.gasUrl) return null;
-    const sep = state.gasUrl.includes('?') ? '&' : '?';
-    const url = `${state.gasUrl}${sep}action=${encodeURIComponent(action)}&_t=${Date.now()}`;
+  async function parseGasJsonResponse(res, label) {
+    if (!res.ok) {
+      throw new Error(`${label} HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new Error(
+        `${label} 応答がJSONではありません（デプロイ設定「アクセスできるユーザー: 全員」とURL末尾 /exec を確認してください）`
+      );
+    }
+    if (!data || data.status !== 'ok') {
+      throw new Error(data?.message || `${label} エラーレスポンス`);
+    }
+    return data;
+  }
+
+  async function gasGet(action = 'list', targetUrl = state.gasUrl) {
+    if (!targetUrl) return null;
+    const sep = targetUrl.includes('?') ? '&' : '?';
+    const url = `${targetUrl}${sep}action=${encodeURIComponent(action)}&_t=${Date.now()}`;
     const res = await fetch(url, {
       method: 'GET',
       redirect: 'follow',
     });
-    if (!res.ok) {
-      throw new Error(`GAS GET HTTP ${res.status}`);
-    }
-    return res.json();
+    return parseGasJsonResponse(res, 'GAS GET');
   }
 
-  async function gasPost(payload) {
-    if (!state.gasUrl) return null;
+  async function gasPost(payload, targetUrl = state.gasUrl) {
+    if (!targetUrl) return null;
     // Use text/plain to satisfy CORS simple-request rules (avoids OPTIONS preflight in GAS)
-    const res = await fetch(state.gasUrl, {
+    const res = await fetch(targetUrl, {
       method: 'POST',
       redirect: 'follow',
       headers: {
@@ -1576,41 +2179,38 @@
       },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      throw new Error(`GAS POST HTTP ${res.status}`);
-    }
-    return res.json();
+    return parseGasJsonResponse(res, 'GAS POST');
   }
 
   async function syncFromGas(silent = false) {
     if (!state.gasUrl) {
+      updateGasStatusUI('local');
       renderFavorites();
       renderHistory();
       return;
     }
 
+    updateGasStatusUI('syncing');
     try {
       const data = await gasGet('list');
-      if (data && data.status === 'ok') {
-        if (Array.isArray(data.favorites)) {
-          state.favorites = data.favorites;
-          saveJson(STORAGE_KEYS.FAVORITES, state.favorites);
-        }
-        if (Array.isArray(data.history)) {
-          state.history = data.history;
-          saveJson(STORAGE_KEYS.HISTORY, state.history);
-        }
-        renderFavorites();
-        renderHistory();
-        updateNowPlayingUI();
-        if (!silent) {
-          showToast('スプレッドシートと同期しました。', 'success');
-        }
-      } else {
-        throw new Error(data?.message || '不正なレスポンス');
+      if (Array.isArray(data.favorites)) {
+        state.favorites = data.favorites;
+        saveJson(STORAGE_KEYS.FAVORITES, state.favorites);
+      }
+      if (Array.isArray(data.history)) {
+        state.history = data.history;
+        saveJson(STORAGE_KEYS.HISTORY, state.history);
+      }
+      renderFavorites();
+      renderHistory();
+      updateNowPlayingUI();
+      updateGasStatusUI('ok');
+      if (!silent) {
+        showToast('スプレッドシートと同期しました。', 'success');
       }
     } catch (err) {
       console.error('GAS sync error:', err);
+      updateGasStatusUI('error', err.message);
       if (!silent) {
         showToast(`GAS同期エラー: ${err.message}`, 'error');
       }
@@ -1631,8 +2231,11 @@
       if (state.gasUrl) {
         try {
           await gasPost({ action: 'removeFavorite', videoId: song.videoId });
+          updateGasStatusUI('ok');
         } catch (err) {
+          updateGasStatusUI('error', err.message);
           showToast(`GAS削除エラー: ${err.message}`, 'error');
+          return;
         }
       }
       showToast('お気に入りから削除しました。', 'info');
@@ -1653,8 +2256,11 @@
       if (state.gasUrl) {
         try {
           await gasPost({ action: 'addFavorite', song: entry });
+          updateGasStatusUI('ok');
         } catch (err) {
+          updateGasStatusUI('error', err.message);
           showToast(`GAS保存エラー: ${err.message}`, 'error');
+          return;
         }
       }
       showToast('お気に入りに登録しました！', 'success');
@@ -1683,8 +2289,10 @@
     if (state.gasUrl) {
       try {
         await gasPost({ action: 'addHistory', entry });
+        updateGasStatusUI('ok');
         showToast('歌唱履歴をスプレッドシートに保存しました！', 'success');
       } catch (err) {
+        updateGasStatusUI('error', err.message);
         showToast(`GAS履歴保存エラー: ${err.message}`, 'error');
       }
     } else {
@@ -1703,8 +2311,10 @@
     if (state.gasUrl) {
       try {
         await gasPost({ action: 'clearHistory' });
+        updateGasStatusUI('ok');
         showToast('スプレッドシートの歌唱履歴をクリアしました。', 'info');
       } catch (err) {
+        updateGasStatusUI('error', err.message);
         showToast(`GAS履歴クリアエラー: ${err.message}`, 'error');
       }
     } else {
@@ -1849,7 +2459,7 @@
    * ========================================================================= */
   function saveMixerPrefs() {
     saveJson(STORAGE_KEYS.MIXER, {
-      prefsVersion: 4,
+      prefsVersion: 5,
       bgmVolume: state.bgmVolume,
       micVolume: state.micVolume,
       echoLevel: state.echoLevel,
@@ -1859,7 +2469,8 @@
       reverbDecay: state.reverbDecay,
       voicePreset: state.voicePreset,
       lowLatencyMode: state.lowLatencyMode,
-      monitorEnabled: state.monitorEnabled,
+      monitorMode: state.monitorMode,
+      vocalMode: state.vocalMode,
       noiseGateEnabled: state.noiseGateEnabled,
       eqLow: state.eqLow,
       eqMid: state.eqMid,
@@ -1871,8 +2482,12 @@
     const prefs = loadJson(STORAGE_KEYS.MIXER, null);
     if (!prefs) {
       dom.lowLatencyToggle.checked = state.lowLatencyMode;
-      dom.monitorToggle.checked = state.monitorEnabled;
       dom.noiseGateToggle.checked = state.noiseGateEnabled;
+      applyMonitorMode(state.monitorMode);
+
+    if (['original', 'offVocal', 'vocalFocus'].includes(prefs.vocalMode)) {
+      applyVocalMode(prefs.vocalMode);
+    }
       return;
     }
     if (prefs.prefsVersion >= 2 && typeof prefs.lowLatencyMode === 'boolean') {
@@ -1882,9 +2497,15 @@
     }
     dom.lowLatencyToggle.checked = state.lowLatencyMode;
 
-    if (typeof prefs.monitorEnabled === 'boolean') {
-      state.monitorEnabled = prefs.monitorEnabled;
-      dom.monitorToggle.checked = prefs.monitorEnabled;
+    if (prefs.prefsVersion >= 5 && ['full', 'wetOnly', 'off'].includes(prefs.monitorMode)) {
+      state.monitorMode = prefs.monitorMode;
+    } else if (typeof prefs.monitorEnabled === 'boolean') {
+      state.monitorMode = prefs.monitorEnabled ? 'full' : 'off';
+    }
+    applyMonitorMode(state.monitorMode);
+
+    if (['original', 'offVocal', 'vocalFocus'].includes(prefs.vocalMode)) {
+      applyVocalMode(prefs.vocalMode);
     }
     if (typeof prefs.noiseGateEnabled === 'boolean') {
       state.noiseGateEnabled = prefs.noiseGateEnabled;
@@ -1903,10 +2524,111 @@
     if (typeof prefs.eqHigh === 'number') applyEQ('high', prefs.eqHigh);
   }
 
+  function encodeUtf8Base64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodeUtf8Base64(base64Url) {
+    const b64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+    const binary = atob(b64 + pad);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  }
+
+  function validateGasUrlInput(rawUrl) {
+    const url = (rawUrl || '').trim();
+    if (!dom.gasUrlWarning) return;
+    if (!url) {
+      dom.gasUrlWarning.hidden = true;
+      dom.gasUrlWarning.textContent = '';
+      return;
+    }
+    if (/\/dev(?:$|[?#])/.test(url)) {
+      dom.gasUrlWarning.hidden = false;
+      dom.gasUrlWarning.textContent =
+        '⚠️ 末尾が /dev（テスト用URL）になっています。本番デプロイの /exec URL を使用してください。';
+      return;
+    }
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec(?:$|[?#])/.test(url)) {
+      dom.gasUrlWarning.hidden = false;
+      dom.gasUrlWarning.textContent =
+        '⚠️ GAS ウェブアプリURLは通常 https://script.google.com/macros/s/.../exec の形式になります。';
+      return;
+    }
+    dom.gasUrlWarning.hidden = true;
+    dom.gasUrlWarning.textContent = '';
+  }
+
+  function applyShareConfigFromHash() {
+    const hash = window.location.hash || '';
+    if (!hash.startsWith('#cfg=')) return;
+    try {
+      const encoded = hash.slice(5);
+      const parsed = JSON.parse(decodeUtf8Base64(encoded));
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.ytApiKey === 'string') {
+          state.ytApiKey = parsed.ytApiKey.trim();
+          if (state.ytApiKey) {
+            localStorage.setItem(STORAGE_KEYS.YT_API_KEY, state.ytApiKey);
+          } else {
+            localStorage.removeItem(STORAGE_KEYS.YT_API_KEY);
+          }
+        }
+        if (typeof parsed.gasUrl === 'string') {
+          state.gasUrl = parsed.gasUrl.trim();
+          if (state.gasUrl) {
+            localStorage.setItem(STORAGE_KEYS.GAS_URL, state.gasUrl);
+          } else {
+            localStorage.removeItem(STORAGE_KEYS.GAS_URL);
+          }
+        }
+        showToast('共有リンクから設定を読み込みました。', 'success');
+      }
+    } catch (err) {
+      console.warn('Failed to parse #cfg hash:', err);
+      showToast('共有リンクの設定データの読み込みに失敗しました。', 'error');
+    } finally {
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    }
+  }
+
+  async function handleCopyShareConfig() {
+    const gasUrl = (dom.gasUrlInput.value || state.gasUrl || '').trim();
+    const ytApiKey = (dom.ytApiKeyInput.value || state.ytApiKey || '').trim();
+    if (!gasUrl && !ytApiKey) {
+      showToast('コピーする設定（GAS URL または APIキー）が入力されていません。', 'error');
+      return;
+    }
+    const payload = encodeUtf8Base64(JSON.stringify({ gasUrl, ytApiKey }));
+    const shareUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#cfg=${payload}`;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast('設定共有URLをコピーしました。スマホ等で開くと設定が反映されます。', 'success');
+        return;
+      }
+    } catch {
+      // Fallback prompt below
+    }
+    window.prompt('以下のURLをコピーして別端末で開いてください（他人に共有しないでください）:', shareUrl);
+  }
+
   function openSettingsModal() {
     dom.ytApiKeyInput.value = state.ytApiKey;
     dom.gasUrlInput.value = state.gasUrl;
     dom.gasTestResult.textContent = '';
+    validateGasUrlInput(state.gasUrl);
     dom.settingsModal.hidden = false;
   }
 
@@ -1954,6 +2676,7 @@
     dom.ytApiKeyInput.value = '';
     dom.gasUrlInput.value = '';
     dom.gasTestResult.textContent = '';
+    validateGasUrlInput('');
     updateGasStatusUI();
     showToast('API・GAS設定をリセットしました。', 'info');
   }
@@ -1965,22 +2688,37 @@
       return;
     }
 
-    dom.gasTestResult.textContent = '接続確認中...';
+    validateGasUrlInput(testUrl);
+    dom.gasTestResult.textContent = 'GET / POST 接続確認中...';
     try {
-      const sep = testUrl.includes('?') ? '&' : '?';
-      const res = await fetch(`${testUrl}${sep}action=list&_t=${Date.now()}`, {
-        method: 'GET',
-        redirect: 'follow',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data && data.status === 'ok') {
-        const favLen = Array.isArray(data.favorites) ? data.favorites.length : 0;
-        const histLen = Array.isArray(data.history) ? data.history.length : 0;
-        dom.gasTestResult.textContent = `接続成功！（お気に入り ${favLen}件 / 履歴 ${histLen}件）`;
-      } else {
-        throw new Error(data?.message || '応答フォーマットが不正です');
+      const diag = await gasGet('diagnose', testUrl);
+      const favCount =
+        typeof diag.favoritesCount === 'number'
+          ? diag.favoritesCount
+          : Array.isArray(diag.favorites)
+            ? diag.favorites.length
+            : 0;
+      const histCount =
+        typeof diag.historyCount === 'number'
+          ? diag.historyCount
+          : Array.isArray(diag.history)
+            ? diag.history.length
+            : 0;
+
+      let postResult = 'POST OK';
+      try {
+        await gasPost({ action: 'ping' }, testUrl);
+      } catch (postErr) {
+        if (String(postErr.message).includes('未対応のアクション')) {
+          postResult = 'POST疎通OK(旧GAS)';
+        } else {
+          throw postErr;
+        }
       }
+
+      const sheetInfo = diag.spreadsheetName ? `シート「${diag.spreadsheetName}」` : '(旧GASバージョン)';
+      dom.gasTestResult.textContent =
+        `接続成功！${sheetInfo} GET・${postResult}（お気に入り ${favCount}件 / 履歴 ${histCount}件）`;
     } catch (err) {
       dom.gasTestResult.textContent = `接続失敗: ${err.message}`;
     }
@@ -1997,21 +2735,92 @@
 
     // Player Transport & Song Actions
     dom.playBtn.addEventListener('click', () => {
-      if (state.ytPlayer && typeof state.ytPlayer.playVideo === 'function') {
+      if (state.playerMode === 'local') {
+        ensureBgmAudioGraph();
+        dom.localMediaEl.play().catch((err) => showToast(`再生エラー: ${err.message}`, 'error'));
+      } else if (state.ytPlayer && typeof state.ytPlayer.playVideo === 'function') {
         state.ytPlayer.playVideo();
       }
     });
 
     dom.pauseBtn.addEventListener('click', () => {
-      if (state.ytPlayer && typeof state.ytPlayer.pauseVideo === 'function') {
+      if (state.playerMode === 'local') {
+        dom.localMediaEl.pause();
+      } else if (state.ytPlayer && typeof state.ytPlayer.pauseVideo === 'function') {
         state.ytPlayer.pauseVideo();
       }
     });
 
     dom.rewindBtn.addEventListener('click', () => {
-      if (state.ytPlayer && typeof state.ytPlayer.seekTo === 'function') {
+      if (state.playerMode === 'local') {
+        ensureBgmAudioGraph();
+        dom.localMediaEl.currentTime = 0;
+        dom.localMediaEl.play().catch(() => {});
+      } else if (state.ytPlayer && typeof state.ytPlayer.seekTo === 'function') {
         state.ytPlayer.seekTo(0, true);
         state.ytPlayer.playVideo();
+      }
+    });
+
+    // Local Media Seek, Vocal Mode, & Drop Zone
+    dom.localMediaEl.addEventListener('timeupdate', () => {
+      if (state.isSeekingLocal || state.playerMode !== 'local') return;
+      const dur = dom.localMediaEl.duration || 0;
+      const cur = dom.localMediaEl.currentTime || 0;
+      if (dur > 0) {
+        dom.localSeekSlider.value = String(Math.round((cur / dur) * 1000));
+      }
+      dom.localTimeDisplay.textContent = `${formatMediaTime(cur)} / ${formatMediaTime(dur)}`;
+    });
+
+    dom.localSeekSlider.addEventListener('input', () => {
+      state.isSeekingLocal = true;
+      const dur = dom.localMediaEl.duration || 0;
+      const target = (Number(dom.localSeekSlider.value) / 1000) * dur;
+      dom.localTimeDisplay.textContent = `${formatMediaTime(target)} / ${formatMediaTime(dur)}`;
+    });
+
+    dom.localSeekSlider.addEventListener('change', () => {
+      const dur = dom.localMediaEl.duration || 0;
+      if (dur > 0) {
+        dom.localMediaEl.currentTime = (Number(dom.localSeekSlider.value) / 1000) * dur;
+      }
+      state.isSeekingLocal = false;
+    });
+
+    if (dom.vocalModeGroup) {
+      dom.vocalModeGroup.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn || !btn.dataset.vocalMode) return;
+        applyVocalMode(btn.dataset.vocalMode);
+      });
+    }
+
+    dom.selectLocalFilesBtn.addEventListener('click', () => {
+      dom.localFileInput.click();
+    });
+
+    dom.localFileInput.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files.length > 0) {
+        importLocalFiles(e.target.files);
+        e.target.value = '';
+      }
+    });
+
+    dom.localDropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dom.localDropZone.classList.add('drag-over');
+    });
+
+    dom.localDropZone.addEventListener('dragleave', () => {
+      dom.localDropZone.classList.remove('drag-over');
+    });
+
+    dom.localDropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dom.localDropZone.classList.remove('drag-over');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        importLocalFiles(e.dataTransfer.files);
       }
     });
 
@@ -2037,9 +2846,13 @@
       applyLowLatencyMode(e.target.checked);
     });
 
-    dom.monitorToggle.addEventListener('change', (e) => {
-      applyMonitorEnabled(e.target.checked);
-    });
+    if (dom.monitorModeGroup) {
+      dom.monitorModeGroup.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn || !btn.dataset.monitorMode) return;
+        applyMonitorMode(btn.dataset.monitorMode);
+      });
+    }
 
     dom.bgmVolumeSlider.addEventListener('input', (e) => {
       applyBgmVolume(e.target.value);
@@ -2064,6 +2877,7 @@
         state.noiseGateGain.gain.setTargetAtTime(1.0, state.audioCtx.currentTime, 0.005);
         state.noiseGateOpen = false;
       }
+      saveMixerPrefs();
     });
 
     // EQ sliders
@@ -2129,6 +2943,8 @@
     dom.settingsForm.addEventListener('submit', handleSaveSettings);
     dom.clearSettingsBtn.addEventListener('click', handleClearSettings);
     dom.testGasBtn.addEventListener('click', handleTestGasConnection);
+    dom.gasUrlInput.addEventListener('input', () => validateGasUrlInput(dom.gasUrlInput.value));
+    dom.copyShareConfigBtn.addEventListener('click', handleCopyShareConfig);
 
     dom.toggleApiKeyVisBtn.addEventListener('click', () => {
       const isHidden = dom.ytApiKeyInput.type === 'password';
@@ -2193,13 +3009,16 @@
       }
     }
 
+    applyShareConfigFromHash();
     restoreMixerPrefs();
+    updateMobileBgmNotice();
     updateQuotaUI();
     updateGasStatusUI();
     updateMicUI(false);
     updateLatencyBadge();
     renderFavorites();
     renderHistory();
+    refreshLocalTracksList();
     resizePitchCanvas();
     drawPitchCanvas();
     bindEvents();
