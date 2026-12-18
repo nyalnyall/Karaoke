@@ -53,6 +53,9 @@
   // Phase 5: Google Drive + Spreadsheet Library
   const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
   const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  const YOUTUBE_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+  // 1回のGoogleログインで「YouTube検索」と「ドライブ（このアプリのファイルのみ）」の両方を許可してもらう
+  const GOOGLE_SCOPES = { drive: DRIVE_SCOPE, youtube: YOUTUBE_SCOPE };
   const DRIVE_API = 'https://www.googleapis.com/drive/v3';
   const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
   const DRIVE_FOLDER_NAME = 'GitKaraoke';
@@ -214,6 +217,7 @@
     cloudBusy: {}, // { [trackId]: '⬆ 45%' }
     driveToken: null, // メモリのみ保持（localStorage には保存しない）
     driveTokenExpiresAt: 0,
+    googleGranted: { drive: false, youtube: false }, // 取得済みトークンで許可されたスコープ
     gisLoadPromise: null,
     tokenClient: null,
     tokenClientId: '',
@@ -1350,7 +1354,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218j');
+        worker = new Worker('./pitchWorker.js?v=20261218k');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -1902,7 +1906,8 @@
     const oauth2 = window.google.accounts.oauth2;
     state.tokenClient = oauth2.initTokenClient({
       client_id: state.googleClientId,
-      scope: DRIVE_SCOPE,
+      scope: `${DRIVE_SCOPE} ${YOUTUBE_SCOPE}`,
+      include_granted_scopes: true,
       callback: (resp) => {
         const pending = state.pendingToken;
         state.pendingToken = null;
@@ -1911,13 +1916,22 @@
           pending.reject(new Error(`Googleログインに失敗しました: ${(resp && (resp.error_description || resp.error)) || '不明なエラー'}`));
           return;
         }
-        if (typeof oauth2.hasGrantedAllScopes === 'function' && !oauth2.hasGrantedAllScopes(resp, DRIVE_SCOPE)) {
-          pending.reject(new Error('Googleドライブへのアクセスが許可されませんでした（同意画面でチェックを入れてください）'));
-          return;
-        }
+        const granted = (scope) =>
+          typeof oauth2.hasGrantedAllScopes === 'function' ? oauth2.hasGrantedAllScopes(resp, scope) : true;
+        state.googleGranted = { drive: granted(DRIVE_SCOPE), youtube: granted(YOUTUBE_SCOPE) };
         state.driveToken = resp.access_token;
         state.driveTokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
         updateCloudStatusUI();
+        if (pending.need && !state.googleGranted[pending.need]) {
+          pending.reject(
+            new Error(
+              pending.need === 'youtube'
+                ? 'YouTubeの閲覧権限が許可されませんでした（ログイン画面で YouTube のチェックを入れてください）'
+                : 'Googleドライブへのアクセスが許可されませんでした（ログイン画面でチェックを入れてください）'
+            )
+          );
+          return;
+        }
         pending.resolve(state.driveToken);
       },
       error_callback: (err) => {
@@ -1938,8 +1952,13 @@
     return state.tokenClient;
   }
 
-  async function ensureDriveToken() {
-    if (hasValidDriveToken()) return state.driveToken;
+  function ensureDriveToken() {
+    return ensureGoogleToken('drive');
+  }
+
+  /** need: 'drive' | 'youtube' | '' — 必要な権限付きのアクセストークンを返す（無ければログイン画面を開く） */
+  async function ensureGoogleToken(need = '') {
+    if (hasValidDriveToken() && (!need || state.googleGranted[need])) return state.driveToken;
     if (!state.googleClientId) {
       throw new Error('設定で「Google OAuth クライアントID」を登録してください');
     }
@@ -1949,10 +1968,12 @@
       state.pendingToken = null;
     }
     const client = getTokenClient();
+    // 既にログイン済みで権限だけ足りない場合は、同意画面を出して追加許可を求める
+    const prompt = hasValidDriveToken() ? 'consent' : '';
     return new Promise((resolve, reject) => {
-      state.pendingToken = { resolve, reject };
+      state.pendingToken = { resolve, reject, need };
       try {
-        client.requestAccessToken({ prompt: '' });
+        client.requestAccessToken({ prompt });
       } catch (err) {
         state.pendingToken = null;
         reject(err);
@@ -2357,12 +2378,13 @@
         // ignore revoke failure
       }
       updateCloudStatusUI();
-      showToast('Googleドライブからログアウトしました。', 'info');
+      state.googleGranted = { drive: false, youtube: false };
+      showToast('Googleからログアウトしました。', 'info');
       return;
     }
     try {
-      await ensureDriveToken();
-      showToast('Googleドライブにログインしました。', 'success');
+      await ensureGoogleToken('');
+      showToast('Googleにログインしました（YouTube検索・ドライブが使えます）。', 'success');
       if (state.gasUrl) fetchLibrary(true);
     } catch (err) {
       showToast(err.message, 'error');
@@ -2381,9 +2403,9 @@
     } else if (!state.googleClientId) {
       note = 'OAuthクライアントID未設定（一覧表示のみ）';
     } else if (hasValidDriveToken()) {
-      note = 'Googleドライブ ログイン中';
+      note = 'Google ログイン中';
     } else {
-      note = 'Googleドライブ未ログイン（DL/アップロード時にログイン）';
+      note = 'Google未ログイン（DL/アップロード時にログイン）';
     }
     dom.cloudStatusNote.textContent = note;
     dom.cloudStatusNote.title = note;
@@ -3437,8 +3459,10 @@
       return;
     }
 
-    if (!state.ytApiKey) {
-      showToast('YouTube Data APIキーが未設定です。設定モーダルから登録してください。', 'error');
+    // 認証方式: OAuth クライアントID（Googleログイン）を優先。未設定のときだけ旧方式の APIキーを使う
+    const useOAuth = Boolean(state.googleClientId);
+    if (!useOAuth && !state.ytApiKey) {
+      showToast('YouTube検索には「Google OAuth クライアントID」の設定が必要です。設定画面から登録してください。', 'error');
       openSettingsModal();
       return;
     }
@@ -3453,14 +3477,33 @@
         videoEmbeddable: 'true',
         maxResults: '10',
         q: query,
-        key: state.ytApiKey,
       });
+      const url = `https://www.googleapis.com/youtube/v3/search?${params.toString()}`;
 
-      const res = await fetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`);
-      const json = await res.json();
+      let res;
+      if (useOAuth) {
+        const token = await ensureGoogleToken('youtube');
+        res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        if (res.status === 401) {
+          state.driveToken = null;
+          state.driveTokenExpiresAt = 0;
+          updateCloudStatusUI();
+          throw new Error('Googleログインの有効期限が切れました。もう一度検索してください');
+        }
+      } else {
+        params.set('key', state.ytApiKey);
+        res = await fetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`);
+      }
+      const json = await res.json().catch(() => ({}));
 
       if (!res.ok) {
-        const apiMessage = json?.error?.message || `HTTP ${res.status}`;
+        let apiMessage = json?.error?.message || `HTTP ${res.status}`;
+        const reason = json?.error?.errors?.[0]?.reason || '';
+        if (reason === 'quotaExceeded') {
+          apiMessage = '本日の検索回数の上限に達しました（太平洋時間の0時＝日本時間16〜17時頃にリセット）';
+        } else if (res.status === 403 && /not been used|disabled/i.test(apiMessage)) {
+          apiMessage = 'Google Cloud で「YouTube Data API v3」を有効にしてください（README「2.」参照）';
+        }
         throw new Error(apiMessage);
       }
 

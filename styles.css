@@ -2524,3 +2524,12 @@ details.acc-mini .cloud-help {
     display: none;
   }
 }
+
+.settings-legacy {
+  margin-bottom: 14px;
+}
+
+.settings-legacy .form-field {
+  padding: 8px 10px 10px;
+  margin: 0;
+}

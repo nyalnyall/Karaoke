@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#090c14" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218j" />
+  <meta name="build-version" content="20261218k" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218j" />
+  <link rel="stylesheet" href="./styles.css?v=20261218k" />
 </head>
 <body>
   <div class="app-shell">
@@ -55,7 +55,7 @@
                 <div class="placeholder-emoji">🎶</div>
                 <p class="placeholder-title">「🎵 曲を探す」から曲を検索、またはURL/IDを読み込んでください</p>
                 <p class="placeholder-desc">
-                  YouTube APIキーが未設定でも、動画URL・ID・ローカル音源ファイルですぐに歌えます
+                  ログインや設定なしでも、動画URL・ID・ローカル音源ファイルですぐに歌えます
                 </p>
                 <button type="button" class="btn btn-primary btn-xs placeholder-open-btn" data-open-panel="songs">🎵 曲を探す</button>
               </div>
@@ -597,24 +597,21 @@
         </p>
 
         <div class="form-field">
-          <label for="ytApiKeyInput" class="field-label">YouTube Data API v3 キー</label>
-          <div class="inline-form">
-            <input
-              id="ytApiKeyInput"
-              type="password"
-              class="text-input"
-              placeholder="AIzaSy..."
-              autocomplete="off"
-            />
-            <button id="toggleApiKeyVisBtn" type="button" class="btn btn-secondary">表示</button>
-          </div>
+          <label for="googleClientIdInput" class="field-label">Google OAuth クライアントID（YouTube検索・ドライブ連携）</label>
+          <input
+            id="googleClientIdInput"
+            type="text"
+            class="text-input"
+            placeholder="xxxxxxxx.apps.googleusercontent.com"
+            autocomplete="off"
+          />
           <p class="field-help">
-            動画検索機能を使う場合に設定します（未設定でもURL/ID直接入力で再生可能）。
+            これ1つで YouTube のキーワード検索とクラウドライブラリ（Googleドライブ）が使えます。初回の検索・アップロード時に Google ログイン画面が開きます。取得手順は README の「2.」を参照してください。（クライアントシークレットは不要です）
           </p>
         </div>
 
         <div class="form-field">
-          <label for="gasUrlInput" class="field-label">GAS Webアプリ URL（お気に入り・履歴同期用）</label>
+          <label for="gasUrlInput" class="field-label">GAS Webアプリ URL（お気に入り・履歴・ライブラリ同期用）</label>
           <input
             id="gasUrlInput"
             type="url"
@@ -628,19 +625,24 @@
           </p>
         </div>
 
-        <div class="form-field">
-          <label for="googleClientIdInput" class="field-label">Google OAuth クライアントID（ドライブ連携用）</label>
-          <input
-            id="googleClientIdInput"
-            type="text"
-            class="text-input"
-            placeholder="xxxxxxxx.apps.googleusercontent.com"
-            autocomplete="off"
-          />
-          <p class="field-help">
-            クラウドライブラリ（Googleドライブへの音源保存・DL）を使う場合に設定します。取得手順は README の「5.」を参照してください。
-          </p>
-        </div>
+        <details class="acc acc-mini settings-legacy">
+          <summary>旧方式: YouTube Data API キー（任意）</summary>
+          <div class="form-field">
+            <div class="inline-form">
+              <input
+                id="ytApiKeyInput"
+                type="password"
+                class="text-input"
+                placeholder="AIzaSy..."
+                autocomplete="off"
+              />
+              <button id="toggleApiKeyVisBtn" type="button" class="btn btn-secondary">表示</button>
+            </div>
+            <p class="field-help">
+              通常は不要です。クライアントIDが未設定のときだけ、ログインなしの検索に使います。
+            </p>
+          </div>
+        </details>
 
         <div class="test-connection-row">
           <button id="testGasBtn" type="button" class="btn btn-outline">
@@ -656,7 +658,7 @@
             </button>
           </div>
           <p class="field-help">
-            ※ 発行されるURLにはAPIキー・GAS URL・OAuthクライアントIDが含まれます。ご自身の端末間でのみ使用し、他人へ共有しないでください。
+            ※ 発行されるURLには OAuthクライアントID・GAS URL（設定していればAPIキー）が含まれます。ご自身の端末間でのみ使用し、他人へ共有しないでください。
           </p>
         </div>
 
@@ -683,6 +685,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218j"></script>
+  <script src="./app.js?v=20261218k"></script>
 </body>
 </html>
