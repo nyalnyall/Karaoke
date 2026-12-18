@@ -12,14 +12,14 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="GitKaraoke" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218z" />
+  <meta name="build-version" content="20261219a" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218z" />
+  <link rel="stylesheet" href="./styles.css?v=20261219a" />
 </head>
 <body>
   <div class="app-shell">
@@ -88,6 +88,7 @@
             </div>
             <!-- 全画面中の操作バー（上部）。iframe のタップを妨げないよう、上端の細い帯だけで表示を切り替える -->
             <div id="fsHotzone" class="fs-hotzone" aria-hidden="true"></div>
+            <button id="fsExitMini" type="button" class="fs-exit-mini" title="全画面を終了" aria-label="全画面を終了">✕</button>
             <div id="fsControls" class="fs-controls" role="toolbar" aria-label="全画面の操作">
               <button id="fsPlayBtn" type="button" class="fs-btn" title="再生 / 一時停止">⏯</button>
               <button id="fsRewindBtn" type="button" class="fs-btn" title="頭出し">⏮</button>
@@ -874,6 +875,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218z"></script>
+  <script src="./app.js?v=20261219a"></script>
 </body>
 </html>

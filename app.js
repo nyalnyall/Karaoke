@@ -1472,7 +1472,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218z');
+        worker = new Worker('./pitchWorker.js?v=20261219a');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -6933,6 +6933,7 @@
    *   Fullscreen API 非対応（iPhone Safari）は CSS の「疑似全画面」で代替
    * ========================================================================= */
   const FS_IDLE_MS = 3000;
+  const FS_FIRST_SHOW_MS = 6000;
   const fsState = { idleTimer: 0, hintShown: false };
 
   function nativeFullscreenElement() {
@@ -7001,18 +7002,18 @@
     const on = isStageFullscreen();
     document.body.classList.toggle('is-fullscreen', on);
     setBtnLabel(dom.fullscreenBtn, on ? '🗗' : '⛶', on ? '全画面を終了' : '全画面');
-    if (on) showFsControls();
+    if (on) showFsControls(FS_FIRST_SHOW_MS);
     // レイアウトが変わるので字幕の文字サイズ合わせ・音程バーを再計算
     setTimeout(() => {
       window.dispatchEvent(new Event('resize'));
     }, 120);
   }
 
-  function showFsControls() {
+  function showFsControls(ms = FS_IDLE_MS) {
     if (!isStageFullscreen()) return;
     dom.videoWrapper.classList.add('fs-active');
     clearTimeout(fsState.idleTimer);
-    fsState.idleTimer = setTimeout(() => dom.videoWrapper.classList.remove('fs-active'), FS_IDLE_MS);
+    fsState.idleTimer = setTimeout(() => dom.videoWrapper.classList.remove('fs-active'), typeof ms === 'number' ? ms : FS_IDLE_MS);
   }
 
   function isPlaybackPlaying() {
@@ -7029,6 +7030,9 @@
     dom.fullscreenBtn.addEventListener('click', () => (isStageFullscreen() ? exitStageFullscreen() : enterStageFullscreen()));
     ['fullscreenchange', 'webkitfullscreenchange'].forEach((ev) => document.addEventListener(ev, onStageFullscreenChange));
     dom.fsExitBtn.addEventListener('click', exitStageFullscreen);
+    // 操作バーが隠れていても戻れるよう、常に表示する小さな ✕（スマホの上端はステータスバーでタップできないことがある）
+    const mini = document.getElementById('fsExitMini');
+    if (mini) mini.addEventListener('click', exitStageFullscreen);
     dom.fsPlayBtn.addEventListener('click', () => (isPlaybackPlaying() ? dom.pauseBtn.click() : dom.playBtn.click()));
     dom.fsRewindBtn.addEventListener('click', () => dom.rewindBtn.click());
     dom.fsMicBtn.addEventListener('click', () => dom.micToggleBtn.click());

@@ -3346,3 +3346,47 @@ body.is-fullscreen .video-wrapper.fs-active .fs-controls {
   border: 1px solid rgba(255, 46, 147, 0.35);
   color: #f9a8d4;
 }
+
+/* ---------- 全画面から確実に戻れるように ---------- */
+/* 上端のタップ帯はステータスバー（safe-area）より下に置き、少し太く */
+body.is-fullscreen .fs-hotzone {
+  top: var(--safe-top);
+  height: 64px;
+}
+
+.fs-exit-mini {
+  display: none;
+}
+
+/* 常に表示する小さな ✕（操作バーが出ている間は隠す） */
+body.is-fullscreen .fs-exit-mini {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: calc(10px + var(--safe-top));
+  right: calc(10px + var(--safe-right));
+  z-index: 9;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(10, 14, 26, 0.55);
+  color: #fff;
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: opacity 0.2s ease;
+}
+
+body.is-fullscreen .fs-exit-mini:hover {
+  opacity: 1;
+}
+
+body.is-fullscreen .video-wrapper.fs-active .fs-exit-mini {
+  opacity: 0;
+  pointer-events: none;
+}
