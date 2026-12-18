@@ -180,13 +180,22 @@
 **優先度**: 低〜中（発展フェーズ） / **難易度**: ★★★★★
 
 ### 進捗チェックリスト
-- [ ] `gas/Code.gs`: クラウド楽曲リスト用シート `Library`（列: `trackId`, `title`, `artist`, `driveFileId`, `pitchJsonDriveId`, `duration`, `mimeType`, `updatedAt`）と CRUD API（`listLibrary`, `addLibraryTrack`, `deleteLibraryTrack`）を追加
-- [ ] `README.md`: Google Cloud Console での **Google Drive API 有効化** ＆ OAuth 2.0 クライアントID（JavaScript生成元: GitHub Pages URL）設定手順を追記
-- [ ] `index.html` / `app.js`: Google Identity Services（GIS）によるブラウザ直接ログイン（Drive API `drive.file` スコープ）を実装
-- [ ] `app.js`:
+- [x] `gas/Code.gs`: クラウド楽曲リスト用シート `Library`（列: `trackId`, `title`, `artist`, `driveFileId`, `pitchJsonDriveId`, `duration`, `mimeType`, `updatedAt`）と CRUD API（`listLibrary`, `addLibraryTrack`, `deleteLibraryTrack`）を追加
+- [x] `README.md`: Google Cloud Console での **Google Drive API 有効化** ＆ OAuth 2.0 クライアントID（JavaScript生成元: GitHub Pages URL）設定手順を追記
+- [x] `index.html` / `app.js`: Google Identity Services（GIS）によるブラウザ直接ログイン（Drive API `drive.file` スコープ）を実装
+- [x] `app.js`:
   - ローカルで読み込んだ/解析した音源や `pitchTrack` JSON を **Googleドライブへアップロード＆スプレッドシート `Library` へ登録**
   - スプレッドシートの `Library`（または過去の履歴）から曲を選び、**Googleドライブから音源＋解析JSONをダウンロードして端末の IndexedDB へキャッシュ保存＆再生**
-- [ ] （オプション）`tools/prepare_track.py`: PCローカルで手元動画/音声から AI ボーカル分離（例: `demucs`）＋高精度ピッチJSON生成を行い、Googleドライブ連携用パッケージを出力する補助スクリプト仕様を整理
+- [x] （オプション）`tools/prepare_track.py`: PCローカルで手元動画/音声から AI ボーカル分離（例: `demucs`）＋高精度ピッチJSON生成を行い、Googleドライブ連携用パッケージを出力する補助スクリプト仕様を整理
+
+### 実装メモ（Phase 5 完了時）
+* GAS: `GET ?action=listLibrary`（updatedAt 降順）、`POST addLibraryTrack`（`trackId` で upsert。シート上で手入力された `artist` は空送信時に保持）、`POST deleteLibraryTrack`。`diagnose` に `libraryCount` を追加（接続テストで旧GASを検出して再デプロイを案内）。
+* 認証: OAuth クライアントIDのみ `localStorage`（`gitkaraoke_google_client_id`、設定共有URLにも含む）。アクセストークンはメモリのみ保持し、`localStorage` へは保存しない。GIS スクリプトはクライアントID設定時に先読み（クリック直後にポップアップを開くため）。
+* Drive: アプリ専用フォルダ `GitKaraoke` を自動作成（ID を `gitkaraoke_drive_folder_id` にキャッシュ）。音源・`<曲名>.pitch.json` は resumable upload（XHRで進捗%表示）、DLは `alt=media` をストリーム読みして進捗表示。
+* IndexedDB レコード追加フィールド: `pitchJsonDriveId`, `pitchAnalyzedAt`, `pitchUploadedAt`, `cloudSyncedAt`, `artist`。`pitchAnalyzedAt !== pitchUploadedAt` で「☁️ お手本を同期」が必要と判定。クラウド曲のキャッシュは IndexedDB の `id = Library.trackId` で対応付け。
+* UI: 「☁️ クラウド」タブ（ログイン/ログアウト・同期・⬇ DLして再生 / ▶ 歌う / ⬇ お手本更新 / 削除）、ローカル一覧に「☁️ アップロード」。クラウド削除時は Drive 上の音源・JSON も削除し、端末キャッシュは残す。
+* `tools/prepare_track.py`: `demucs --two-stems=vocals` → `<曲名>_offvocal.mp3`、分離ボーカルを `librosa.pyin`（16kHz, hop=0.04s, center=False）で解析 → `<曲名>.pitch.json`。アプリのローカル取込で音源と同名（`_offvocal` 等の接尾辞は無視）の `.pitch.json` を同時選択するとお手本として取り込む。
+* 検証: ヘッドレス Edge 上で GIS/Drive/GAS をモックし、アップロード→別端末想定DL→お手本復元→クラウド削除の一連フローを確認。GAS は SpreadsheetApp モックで upsert/削除/診断を確認。実 Google 環境・`prepare_track.py`（demucs/librosa 未導入）は未実機検証。
 
 ### アーキテクチャ設計（なぜ GAS 経由でバイナリ転送しないか）
 * GAS Webアプリはレスポンスサイズ制限（50MB）・実行時間制限・CORS/Base64肥大化のため、**数十MBのMP3/MP4を直接中継する用途には不向き**。

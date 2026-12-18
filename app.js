@@ -11,6 +11,9 @@
     HISTORY: 'gitkaraoke_history_cache',
     QUOTA: 'gitkaraoke_yt_quota',
     MIXER: 'gitkaraoke_mixer_prefs',
+    GOOGLE_CLIENT_ID: 'gitkaraoke_google_client_id',
+    LIBRARY: 'gitkaraoke_library_cache',
+    DRIVE_FOLDER_ID: 'gitkaraoke_drive_folder_id',
   };
 
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -27,6 +30,12 @@
   const GUIDE_PLAYHEAD_RATIO = 0.55; // プレイヘッドの横位置(プロット幅比)
   const GUIDE_HIT_TOLERANCE = 1.5; // 判定ヒット許容(半音)
   const GUIDE_ANALYSIS_RATES = [16000, 22050]; // 解析用ダウンサンプリング候補
+  // Phase 5: Google Drive + Spreadsheet Library
+  const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
+  const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  const DRIVE_API = 'https://www.googleapis.com/drive/v3';
+  const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
+  const DRIVE_FOLDER_NAME = 'GitKaraoke';
   const VOCAL_MODE_LABELS = {
     original: '原曲',
     offVocal: 'ボーカルカット',
@@ -48,6 +57,7 @@
   const state = {
     ytApiKey: localStorage.getItem(STORAGE_KEYS.YT_API_KEY) || '',
     gasUrl: localStorage.getItem(STORAGE_KEYS.GAS_URL) || '',
+    googleClientId: localStorage.getItem(STORAGE_KEYS.GOOGLE_CLIENT_ID) || '',
     favorites: loadJson(STORAGE_KEYS.FAVORITES, []),
     history: loadJson(STORAGE_KEYS.HISTORY, []),
     searchResults: [],
@@ -149,6 +159,18 @@
     guideRafId: null,
     analyzingTrackId: null,
     analyzeProgress: 0,
+
+    // Cloud Library (Google Drive + Spreadsheet)
+    libraryTracks: loadJson(STORAGE_KEYS.LIBRARY, []),
+    libraryState: 'idle', // 'idle' | 'loading' | 'ok' | 'error'
+    libraryError: '',
+    cloudBusy: {}, // { [trackId]: '⬆ 45%' }
+    driveToken: null, // メモリのみ保持（localStorage には保存しない）
+    driveTokenExpiresAt: 0,
+    gisLoadPromise: null,
+    tokenClient: null,
+    tokenClientId: '',
+    pendingToken: null, // { resolve, reject }
   };
 
   /* =========================================================================
@@ -230,6 +252,11 @@
     localFileInput: document.getElementById('localFileInput'),
     selectLocalFilesBtn: document.getElementById('selectLocalFilesBtn'),
     localTracksList: document.getElementById('localTracksList'),
+    cloudCountBadge: document.getElementById('cloudCountBadge'),
+    cloudStatusNote: document.getElementById('cloudStatusNote'),
+    driveLoginBtn: document.getElementById('driveLoginBtn'),
+    refreshLibraryBtn: document.getElementById('refreshLibraryBtn'),
+    cloudLibraryList: document.getElementById('cloudLibraryList'),
 
     // Settings Modal
     settingsModal: document.getElementById('settingsModal'),
@@ -241,6 +268,7 @@
     toggleApiKeyVisBtn: document.getElementById('toggleApiKeyVisBtn'),
     gasUrlInput: document.getElementById('gasUrlInput'),
     gasUrlWarning: document.getElementById('gasUrlWarning'),
+    googleClientIdInput: document.getElementById('googleClientIdInput'),
     testGasBtn: document.getElementById('testGasBtn'),
     gasTestResult: document.getElementById('gasTestResult'),
     copyShareConfigBtn: document.getElementById('copyShareConfigBtn'),
@@ -566,6 +594,11 @@
             sizeBytes: r.blob ? r.blob.size : 0,
             sourceType: r.sourceType || 'local',
             driveFileId: r.driveFileId || '',
+            pitchJsonDriveId: r.pitchJsonDriveId || '',
+            cloudSyncedAt: r.cloudSyncedAt || '',
+            needsPitchSync: Boolean(
+              r.pitchTrack && (!r.pitchJsonDriveId || (r.pitchUploadedAt || '') !== (r.pitchAnalyzedAt || ''))
+            ),
             hasPitchTrack: Boolean(r.pitchTrack),
             createdAt: r.createdAt || '',
           }))
@@ -738,23 +771,46 @@
     try {
       state.localTracks = await dbGetAllTrackMetas();
       renderLocalTracks();
+      renderCloudLibrary();
     } catch (err) {
       console.warn('IndexedDB read failed:', err);
     }
   }
 
   async function importLocalFiles(fileList) {
-    const files = Array.from(fileList || []).filter((f) =>
-      /^(audio|video)\//.test(f.type) || /\.(mp3|m4a|wav|ogg|aac|flac|mp4|webm|mov)$/i.test(f.name)
+    const all = Array.from(fileList || []);
+    const files = all.filter((f) =>
+      !/\.json$/i.test(f.name) &&
+      (/^(audio|video)\//.test(f.type) || /\.(mp3|m4a|wav|ogg|aac|flac|mp4|webm|mov)$/i.test(f.name))
     );
     if (files.length === 0) {
-      showToast('音声または動画ファイルを選択してください。', 'error');
+      showToast('音声または動画ファイルを選択してください（.pitch.json は音源と一緒に選択）。', 'error');
       return;
     }
 
+    // 同名の .pitch.json（tools/prepare_track.py の出力）をお手本として取り込む
+    const pitchByBase = new Map();
+    for (const jf of all.filter((f) => /\.json$/i.test(f.name))) {
+      try {
+        const track = normalizePitchTrack(JSON.parse(await jf.text()));
+        if (track) pitchByBase.set(jf.name.replace(/(\.pitch)?\.json$/i, '').toLowerCase(), track);
+      } catch (err) {
+        console.warn('pitch json parse failed:', jf.name, err);
+      }
+    }
+    const findPitchFor = (fileName) => {
+      const base = fileName.replace(/\.[^.]+$/, '').toLowerCase();
+      const stripped = base.replace(/[_-](offvocal|off_vocal|instrumental|inst|no_vocals|karaoke)$/i, '');
+      return pitchByBase.get(base) || pitchByBase.get(stripped) || null;
+    };
+
     let firstSavedId = null;
+    let guideCount = 0;
     for (const file of files) {
       const duration = await probeMediaDuration(file);
+      const importedPitch = findPitchFor(file.name);
+      if (importedPitch) guideCount += 1;
+      const nowIso = new Date().toISOString();
       const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const record = {
         id,
@@ -765,15 +821,17 @@
         duration,
         sourceType: 'local',
         driveFileId: '',
-        pitchTrack: null,
-        createdAt: new Date().toISOString(),
+        pitchTrack: importedPitch,
+        pitchAnalyzedAt: importedPitch ? nowIso : '',
+        createdAt: nowIso,
       };
       await dbPutTrack(record);
       if (!firstSavedId) firstSavedId = id;
     }
 
     await refreshLocalTracksList();
-    showToast(`${files.length}件の音源を端末(IndexedDB)に保存しました！`, 'success');
+    const guideNote = guideCount > 0 ? `（お手本JSON ${guideCount}件を取込）` : '';
+    showToast(`${files.length}件の音源を端末(IndexedDB)に保存しました！${guideNote}`, 'success');
     if (firstSavedId && files.length === 1) {
       await loadLocalTrack(firstSavedId);
     }
@@ -922,6 +980,12 @@
         guideTag.textContent = '🎯 お手本あり';
         subEl.appendChild(guideTag);
       }
+      if (track.cloudSyncedAt) {
+        const cloudTag = document.createElement('span');
+        cloudTag.className = 'cloud-tag';
+        cloudTag.textContent = '☁️ クラウド';
+        subEl.appendChild(cloudTag);
+      }
 
       info.appendChild(titleEl);
       info.appendChild(subEl);
@@ -953,6 +1017,26 @@
         analyzeTrackPitch(track.id);
       });
       actions.appendChild(analyzeBtn);
+
+      if (isCloudConfigured()) {
+        const uploadBtn = document.createElement('button');
+        uploadBtn.type = 'button';
+        uploadBtn.className = 'btn btn-xs btn-secondary';
+        const busy = state.cloudBusy[track.id];
+        if (busy) {
+          uploadBtn.textContent = busy;
+          uploadBtn.disabled = true;
+        } else if (track.cloudSyncedAt && !track.needsPitchSync) {
+          uploadBtn.textContent = '☁️ 保存済';
+          uploadBtn.disabled = true;
+          uploadBtn.title = 'Googleドライブとスプレッドシート Library に保存済みです';
+        } else {
+          uploadBtn.textContent = track.cloudSyncedAt ? '☁️ お手本を同期' : '☁️ アップロード';
+          uploadBtn.title = '音源とお手本データをGoogleドライブへ保存し、スプレッドシート Library に登録します';
+          uploadBtn.addEventListener('click', () => uploadTrackToCloud(track.id));
+        }
+        actions.appendChild(uploadBtn);
+      }
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
@@ -1319,6 +1403,663 @@
       }
     };
     state.guideRafId = requestAnimationFrame(tick);
+  }
+
+  /* =========================================================================
+   * Phase 5: Cloud Library (Google Drive via GIS + Spreadsheet "Library" via GAS)
+   *  - 音源/お手本JSONのバイナリはブラウザ ⇔ Drive REST で直接転送（GAS中継しない）
+   *  - スプレッドシートはメタデータ台帳、IndexedDB は端末キャッシュ
+   * ========================================================================= */
+  function normalizePitchTrack(obj) {
+    if (!obj || typeof obj !== 'object' || !Array.isArray(obj.frames)) return null;
+    const dt = Number(obj.dt);
+    if (!(dt > 0 && dt < 1)) return null;
+    const frames = obj.frames.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : null));
+    if (!frames.some((v) => v !== null)) return null;
+    return { dt, frames };
+  }
+
+  function isCloudConfigured() {
+    return Boolean(state.gasUrl && state.googleClientId);
+  }
+
+  function hasValidDriveToken() {
+    return Boolean(state.driveToken && Date.now() < state.driveTokenExpiresAt - 60 * 1000);
+  }
+
+  function setGoogleClientId(clientId) {
+    const next = (clientId || '').trim();
+    if (next !== state.googleClientId) {
+      // クライアントが変わったらトークン・フォルダキャッシュを破棄
+      state.driveToken = null;
+      state.driveTokenExpiresAt = 0;
+      state.tokenClient = null;
+      state.tokenClientId = '';
+      localStorage.removeItem(STORAGE_KEYS.DRIVE_FOLDER_ID);
+    }
+    state.googleClientId = next;
+    if (next) {
+      localStorage.setItem(STORAGE_KEYS.GOOGLE_CLIENT_ID, next);
+      loadGisScript().catch(() => {});
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.GOOGLE_CLIENT_ID);
+    }
+    updateCloudStatusUI();
+  }
+
+  function loadGisScript() {
+    if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+      return Promise.resolve();
+    }
+    if (state.gisLoadPromise) return state.gisLoadPromise;
+    state.gisLoadPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = GIS_SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
+      script.onload = () => resolve();
+      script.onerror = () => {
+        state.gisLoadPromise = null;
+        script.remove();
+        reject(new Error('Googleログイン用スクリプトを読み込めませんでした（ネットワークを確認してください）'));
+      };
+      document.head.appendChild(script);
+    });
+    return state.gisLoadPromise;
+  }
+
+  function getTokenClient() {
+    if (state.tokenClient && state.tokenClientId === state.googleClientId) return state.tokenClient;
+    const oauth2 = window.google.accounts.oauth2;
+    state.tokenClient = oauth2.initTokenClient({
+      client_id: state.googleClientId,
+      scope: DRIVE_SCOPE,
+      callback: (resp) => {
+        const pending = state.pendingToken;
+        state.pendingToken = null;
+        if (!pending) return;
+        if (!resp || resp.error) {
+          pending.reject(new Error(`Googleログインに失敗しました: ${(resp && (resp.error_description || resp.error)) || '不明なエラー'}`));
+          return;
+        }
+        if (typeof oauth2.hasGrantedAllScopes === 'function' && !oauth2.hasGrantedAllScopes(resp, DRIVE_SCOPE)) {
+          pending.reject(new Error('Googleドライブへのアクセスが許可されませんでした（同意画面でチェックを入れてください）'));
+          return;
+        }
+        state.driveToken = resp.access_token;
+        state.driveTokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
+        updateCloudStatusUI();
+        pending.resolve(state.driveToken);
+      },
+      error_callback: (err) => {
+        const pending = state.pendingToken;
+        state.pendingToken = null;
+        if (!pending) return;
+        const type = err && err.type;
+        const msg =
+          type === 'popup_closed'
+            ? 'Googleログインがキャンセルされました'
+            : type === 'popup_failed_to_open'
+              ? 'ログインポップアップを開けませんでした（ポップアップブロックを解除してください）'
+              : `Googleログインエラー: ${(err && err.message) || type || '不明'}`;
+        pending.reject(new Error(msg));
+      },
+    });
+    state.tokenClientId = state.googleClientId;
+    return state.tokenClient;
+  }
+
+  async function ensureDriveToken() {
+    if (hasValidDriveToken()) return state.driveToken;
+    if (!state.googleClientId) {
+      throw new Error('設定で「Google OAuth クライアントID」を登録してください');
+    }
+    await loadGisScript();
+    if (state.pendingToken) {
+      state.pendingToken.reject(new Error('新しいログイン要求により中断しました'));
+      state.pendingToken = null;
+    }
+    const client = getTokenClient();
+    return new Promise((resolve, reject) => {
+      state.pendingToken = { resolve, reject };
+      try {
+        client.requestAccessToken({ prompt: '' });
+      } catch (err) {
+        state.pendingToken = null;
+        reject(err);
+      }
+    });
+  }
+
+  async function driveFetch(url, options = {}) {
+    const token = await ensureDriveToken();
+    const res = await fetch(url, {
+      ...options,
+      headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) {
+      state.driveToken = null;
+      state.driveTokenExpiresAt = 0;
+      updateCloudStatusUI();
+      throw new Error('Googleログインの有効期限が切れました。もう一度実行してください');
+    }
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const body = await res.json();
+        detail = (body && body.error && body.error.message) || '';
+      } catch {
+        // non-JSON error body
+      }
+      if (res.status === 404) {
+        throw new Error(`Googleドライブ上にファイルが見つかりません（削除済み、または別のOAuthクライアントで作成されたファイルの可能性）${detail ? `: ${detail}` : ''}`);
+      }
+      throw new Error(`Drive API ${res.status}${detail ? `: ${detail}` : ''}`);
+    }
+    return res;
+  }
+
+  async function ensureDriveFolder() {
+    const cached = localStorage.getItem(STORAGE_KEYS.DRIVE_FOLDER_ID);
+    if (cached) {
+      try {
+        const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(cached)}?fields=id,trashed`);
+        const meta = await res.json();
+        if (meta && meta.id && !meta.trashed) return meta.id;
+      } catch (err) {
+        if (/有効期限/.test(err.message)) throw err;
+      }
+      localStorage.removeItem(STORAGE_KEYS.DRIVE_FOLDER_ID);
+    }
+
+    const q = `name='${DRIVE_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+    const listRes = await driveFetch(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id)&spaces=drive&pageSize=1`);
+    const list = await listRes.json();
+    let folderId = list && Array.isArray(list.files) && list.files[0] ? list.files[0].id : '';
+
+    if (!folderId) {
+      const createRes = await driveFetch(`${DRIVE_API}/files?fields=id`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+        body: JSON.stringify({ name: DRIVE_FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' }),
+      });
+      folderId = (await createRes.json()).id;
+    }
+    if (!folderId) throw new Error('Googleドライブにフォルダを作成できませんでした');
+    localStorage.setItem(STORAGE_KEYS.DRIVE_FOLDER_ID, folderId);
+    return folderId;
+  }
+
+  /** Resumable Upload（大きな音源でも可・XHRで進捗取得） */
+  async function driveUploadBlob(blob, { name, mimeType, parents }, onProgress) {
+    const type = mimeType || blob.type || 'application/octet-stream';
+    const initRes = await driveFetch(`${DRIVE_UPLOAD_API}/files?uploadType=resumable&fields=id`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': type,
+      },
+      body: JSON.stringify({ name, mimeType: type, parents: parents || [] }),
+    });
+    const sessionUrl = initRes.headers.get('Location');
+    if (!sessionUrl) throw new Error('アップロードセッションを開始できませんでした');
+
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', sessionUrl, true);
+      xhr.setRequestHeader('Content-Type', type);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
+      };
+      xhr.onload = () => {
+        if (xhr.status === 200 || xhr.status === 201) {
+          try {
+            const body = JSON.parse(xhr.responseText);
+            if (body && body.id) {
+              resolve(body.id);
+              return;
+            }
+          } catch {
+            // fall through
+          }
+        }
+        reject(new Error(`アップロード失敗 (HTTP ${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error('アップロード中に通信エラーが発生しました'));
+      xhr.send(blob);
+    });
+  }
+
+  async function driveDownloadBlob(fileId, mimeType, onProgress) {
+    let total = 0;
+    try {
+      const metaRes = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=size`);
+      total = Number((await metaRes.json()).size) || 0;
+    } catch (err) {
+      if (/見つかりません|有効期限/.test(err.message)) throw err;
+    }
+    const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`);
+    const type = mimeType || res.headers.get('Content-Type') || 'application/octet-stream';
+    if (!res.body || !total || typeof res.body.getReader !== 'function') {
+      return new Blob([await res.arrayBuffer()], { type });
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    let lastPct = -1;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.length;
+      const pct = Math.min(100, Math.round((loaded / total) * 100));
+      if (pct !== lastPct && onProgress) {
+        lastPct = pct;
+        onProgress(pct);
+      }
+    }
+    return new Blob(chunks, { type });
+  }
+
+  async function driveDeleteFile(fileId) {
+    if (!fileId) return;
+    try {
+      await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' });
+    } catch (err) {
+      if (!/見つかりません/.test(err.message)) throw err; // 既に無いなら成功扱い
+    }
+  }
+
+  function guessFileExtension(record) {
+    const fromName = (record.fileName || '').match(/\.[A-Za-z0-9]{2,5}$/);
+    if (fromName) return fromName[0];
+    const map = {
+      'audio/mpeg': '.mp3',
+      'audio/mp4': '.m4a',
+      'audio/x-m4a': '.m4a',
+      'audio/wav': '.wav',
+      'audio/x-wav': '.wav',
+      'audio/ogg': '.ogg',
+      'audio/flac': '.flac',
+      'video/mp4': '.mp4',
+      'video/webm': '.webm',
+      'audio/webm': '.webm',
+    };
+    return map[record.mimeType] || '';
+  }
+
+  function setCloudBusy(trackId, text) {
+    if (text) {
+      state.cloudBusy[trackId] = text;
+    } else {
+      delete state.cloudBusy[trackId];
+    }
+    renderLocalTracks();
+    renderCloudLibrary();
+  }
+
+  async function fetchLibrary(silent = true) {
+    if (!state.gasUrl) {
+      state.libraryState = 'idle';
+      renderCloudLibrary();
+      return;
+    }
+    state.libraryState = 'loading';
+    updateCloudStatusUI();
+    try {
+      const data = await gasGet('listLibrary');
+      if (!Array.isArray(data.library)) {
+        throw new Error('GASが Library 未対応の旧バージョンです（gas/Code.gs を貼り直して「新バージョン」で再デプロイしてください）');
+      }
+      state.libraryTracks = data.library
+        .filter((row) => row && row.trackId && row.driveFileId)
+        .map((row) => ({
+          trackId: String(row.trackId),
+          title: String(row.title || '(無題)'),
+          artist: String(row.artist || ''),
+          driveFileId: String(row.driveFileId),
+          pitchJsonDriveId: String(row.pitchJsonDriveId || ''),
+          duration: Number(row.duration) || 0,
+          mimeType: String(row.mimeType || ''),
+          updatedAt: String(row.updatedAt || ''),
+        }));
+      saveJson(STORAGE_KEYS.LIBRARY, state.libraryTracks);
+      state.libraryState = 'ok';
+      state.libraryError = '';
+      if (!silent) showToast(`クラウドライブラリを同期しました（${state.libraryTracks.length}曲）`, 'success');
+    } catch (err) {
+      console.error('fetchLibrary error:', err);
+      state.libraryState = 'error';
+      state.libraryError = err.message;
+      if (!silent) showToast(`ライブラリ同期エラー: ${err.message}`, 'error');
+    }
+    renderCloudLibrary();
+  }
+
+  async function uploadTrackToCloud(trackId) {
+    if (!state.gasUrl) {
+      showToast('設定で GAS Webアプリ URL を登録してください。', 'error');
+      return;
+    }
+    if (!state.googleClientId) {
+      showToast('設定で Google OAuth クライアントID を登録してください。', 'error');
+      return;
+    }
+    if (state.cloudBusy[trackId]) return;
+
+    setCloudBusy(trackId, '🔑 ログイン中…');
+    try {
+      await ensureDriveToken();
+      let record = await dbGetTrackById(trackId);
+      if (!record || !record.blob) throw new Error('音源データが見つかりませんでした');
+
+      setCloudBusy(trackId, '📁 準備中…');
+      const folderId = await ensureDriveFolder();
+
+      if (!record.driveFileId) {
+        const driveFileId = await driveUploadBlob(
+          record.blob,
+          { name: `${record.title}${guessFileExtension(record)}`, mimeType: record.mimeType, parents: [folderId] },
+          (pct) => setCloudBusy(trackId, `⬆ 音源 ${pct}%`)
+        );
+        record = (await dbGetTrackById(trackId)) || record;
+        record.driveFileId = driveFileId;
+        await dbPutTrack(record);
+      }
+
+      if (record.pitchTrack && (!record.pitchJsonDriveId || (record.pitchUploadedAt || '') !== (record.pitchAnalyzedAt || ''))) {
+        setCloudBusy(trackId, '⬆ お手本…');
+        const oldPitchId = record.pitchJsonDriveId;
+        const jsonBlob = new Blob([JSON.stringify(record.pitchTrack)], { type: 'application/json' });
+        const pitchJsonDriveId = await driveUploadBlob(jsonBlob, {
+          name: `${record.title}.pitch.json`,
+          mimeType: 'application/json',
+          parents: [folderId],
+        });
+        record = (await dbGetTrackById(trackId)) || record;
+        record.pitchJsonDriveId = pitchJsonDriveId;
+        record.pitchUploadedAt = record.pitchAnalyzedAt || '';
+        await dbPutTrack(record);
+        if (oldPitchId && oldPitchId !== pitchJsonDriveId) {
+          driveDeleteFile(oldPitchId).catch((err) => console.warn('old pitch json delete failed:', err));
+        }
+      }
+
+      setCloudBusy(trackId, '📝 台帳登録…');
+      const nowIso = new Date().toISOString();
+      await gasPost({
+        action: 'addLibraryTrack',
+        track: {
+          trackId: record.id,
+          title: record.title,
+          artist: record.artist || '',
+          driveFileId: record.driveFileId,
+          pitchJsonDriveId: record.pitchJsonDriveId || '',
+          duration: Number(record.duration) || 0,
+          mimeType: record.mimeType || '',
+          updatedAt: nowIso,
+        },
+      });
+      record = (await dbGetTrackById(trackId)) || record;
+      record.cloudSyncedAt = nowIso;
+      await dbPutTrack(record);
+
+      showToast(`「${record.title}」をGoogleドライブ＆スプレッドシートに保存しました。`, 'success');
+      await fetchLibrary(true);
+    } catch (err) {
+      console.error('uploadTrackToCloud error:', err);
+      showToast(`アップロードエラー: ${err.message}`, 'error');
+    } finally {
+      setCloudBusy(trackId, '');
+      await refreshLocalTracksList();
+    }
+  }
+
+  /** Drive から音源＋お手本JSONを取得して IndexedDB にキャッシュ（取得済み音源は再DLしない） */
+  async function downloadLibraryTrack(trackId, { autoplay = true } = {}) {
+    const item = state.libraryTracks.find((t) => t.trackId === trackId);
+    if (!item || state.cloudBusy[trackId]) return;
+
+    setCloudBusy(trackId, '🔑 ログイン中…');
+    try {
+      await ensureDriveToken();
+      const existing = await dbGetTrackById(trackId);
+      const reuseAudio = Boolean(existing && existing.blob && existing.driveFileId === item.driveFileId);
+
+      let blob = reuseAudio ? existing.blob : null;
+      if (!blob) {
+        setCloudBusy(trackId, '⬇ 0%');
+        blob = await driveDownloadBlob(item.driveFileId, item.mimeType, (pct) => setCloudBusy(trackId, `⬇ ${pct}%`));
+      }
+
+      let pitchTrack = existing && existing.pitchJsonDriveId === item.pitchJsonDriveId ? existing.pitchTrack || null : null;
+      if (item.pitchJsonDriveId && !pitchTrack) {
+        setCloudBusy(trackId, '⬇ お手本…');
+        try {
+          const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(item.pitchJsonDriveId)}?alt=media`);
+          pitchTrack = normalizePitchTrack(await res.json());
+          if (!pitchTrack) throw new Error('お手本JSONの形式が不正です');
+        } catch (err) {
+          console.warn('pitch json download failed:', err);
+          showToast(`お手本データを取得できませんでした（音源のみ保存します）: ${err.message}`, 'error');
+          pitchTrack = existing ? existing.pitchTrack || null : null;
+        }
+      }
+
+      const duration = item.duration || (existing && existing.duration) || (await probeMediaDuration(blob));
+      const pitchStamp = pitchTrack ? item.updatedAt || new Date().toISOString() : '';
+      const record = {
+        ...(existing || {}),
+        id: item.trackId,
+        title: item.title,
+        artist: item.artist,
+        fileName: (existing && existing.fileName) || item.title,
+        mimeType: item.mimeType || blob.type || 'audio/mpeg',
+        blob,
+        duration,
+        sourceType: (existing && existing.sourceType) || 'drive',
+        driveFileId: item.driveFileId,
+        pitchJsonDriveId: pitchTrack ? item.pitchJsonDriveId : '',
+        pitchTrack,
+        pitchAnalyzedAt: pitchTrack ? (existing && existing.pitchTrack === pitchTrack ? existing.pitchAnalyzedAt : pitchStamp) : '',
+        pitchUploadedAt: pitchTrack ? (existing && existing.pitchTrack === pitchTrack ? existing.pitchUploadedAt : pitchStamp) : '',
+        cloudSyncedAt: item.updatedAt || new Date().toISOString(),
+        createdAt: (existing && existing.createdAt) || new Date().toISOString(),
+      };
+      await dbPutTrack(record);
+      await refreshLocalTracksList();
+      showToast(`「${item.title}」を端末にキャッシュしました（次回からオフライン再生可）。`, 'success');
+      if (autoplay) await loadLocalTrack(item.trackId);
+    } catch (err) {
+      console.error('downloadLibraryTrack error:', err);
+      showToast(`ダウンロードエラー: ${err.message}`, 'error');
+    } finally {
+      setCloudBusy(trackId, '');
+    }
+  }
+
+  async function deleteLibraryTrack(trackId) {
+    const item = state.libraryTracks.find((t) => t.trackId === trackId);
+    if (!item || state.cloudBusy[trackId]) return;
+    if (!window.confirm(`「${item.title}」をクラウドライブラリから削除しますか？\nGoogleドライブ上の音源・お手本ファイルも削除されます（端末のキャッシュは残ります）。`)) {
+      return;
+    }
+
+    setCloudBusy(trackId, '🗑 削除中…');
+    try {
+      let driveWarning = '';
+      try {
+        await ensureDriveToken();
+        await driveDeleteFile(item.driveFileId);
+        await driveDeleteFile(item.pitchJsonDriveId);
+      } catch (err) {
+        driveWarning = `（ドライブ上のファイルは削除できませんでした: ${err.message}）`;
+      }
+      await gasPost({ action: 'deleteLibraryTrack', trackId });
+
+      const local = await dbGetTrackById(trackId);
+      if (local) {
+        local.driveFileId = '';
+        local.pitchJsonDriveId = '';
+        local.pitchUploadedAt = '';
+        local.cloudSyncedAt = '';
+        await dbPutTrack(local);
+      }
+      showToast(`クラウドライブラリから削除しました${driveWarning}`, driveWarning ? 'error' : 'info');
+      await fetchLibrary(true);
+    } catch (err) {
+      showToast(`削除エラー: ${err.message}`, 'error');
+    } finally {
+      setCloudBusy(trackId, '');
+      await refreshLocalTracksList();
+    }
+  }
+
+  async function handleDriveLoginClick() {
+    if (hasValidDriveToken()) {
+      const token = state.driveToken;
+      state.driveToken = null;
+      state.driveTokenExpiresAt = 0;
+      try {
+        if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+          window.google.accounts.oauth2.revoke(token, () => {});
+        }
+      } catch {
+        // ignore revoke failure
+      }
+      updateCloudStatusUI();
+      showToast('Googleドライブからログアウトしました。', 'info');
+      return;
+    }
+    try {
+      await ensureDriveToken();
+      showToast('Googleドライブにログインしました。', 'success');
+      if (state.gasUrl) fetchLibrary(true);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function updateCloudStatusUI() {
+    if (!dom.cloudStatusNote || !dom.driveLoginBtn) return;
+    let note;
+    if (!state.gasUrl) {
+      note = 'GAS URL未設定（⚙️ 設定から登録）';
+    } else if (state.libraryState === 'loading') {
+      note = 'ライブラリ同期中…';
+    } else if (state.libraryState === 'error') {
+      note = `同期失敗: ${state.libraryError}`;
+    } else if (!state.googleClientId) {
+      note = 'OAuthクライアントID未設定（一覧表示のみ）';
+    } else if (hasValidDriveToken()) {
+      note = 'Googleドライブ ログイン中';
+    } else {
+      note = 'Googleドライブ未ログイン（DL/アップロード時にログイン）';
+    }
+    dom.cloudStatusNote.textContent = note;
+    dom.cloudStatusNote.title = note;
+
+    dom.driveLoginBtn.disabled = !state.googleClientId;
+    dom.driveLoginBtn.textContent = hasValidDriveToken() ? '🚪 ログアウト' : '🔑 Googleログイン';
+    dom.driveLoginBtn.classList.toggle('btn-primary', !hasValidDriveToken());
+    dom.driveLoginBtn.classList.toggle('btn-secondary', hasValidDriveToken());
+    dom.refreshLibraryBtn.disabled = !state.gasUrl;
+  }
+
+  function renderCloudLibrary() {
+    updateCloudStatusUI();
+    if (!dom.cloudLibraryList || !dom.cloudCountBadge) return;
+    dom.cloudCountBadge.textContent = String(state.libraryTracks.length);
+    dom.cloudLibraryList.innerHTML = '';
+
+    if (state.libraryTracks.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-msg';
+      empty.textContent = state.gasUrl
+        ? 'クラウドライブラリはまだ空です（ローカル音源タブの「☁️ アップロード」で登録）'
+        : '⚙️ 設定で GAS URL と OAuth クライアントID を登録すると使えます';
+      dom.cloudLibraryList.appendChild(empty);
+      return;
+    }
+
+    const localById = new Map(state.localTracks.map((t) => [t.id, t]));
+
+    state.libraryTracks.forEach((item) => {
+      const cached = localById.get(item.trackId);
+      const cachedAudio = Boolean(cached && cached.driveFileId === item.driveFileId);
+      const pitchOutdated = Boolean(
+        cachedAudio && item.pitchJsonDriveId && cached.pitchJsonDriveId !== item.pitchJsonDriveId && !cached.needsPitchSync
+      );
+
+      const row = document.createElement('div');
+      row.className = 'song-item';
+
+      const iconBox = document.createElement('div');
+      iconBox.className = 'song-thumb';
+      iconBox.style.display = 'grid';
+      iconBox.style.placeItems = 'center';
+      iconBox.style.fontSize = '1.35rem';
+      iconBox.textContent = item.mimeType.startsWith('video/') ? '🎬' : '☁️';
+
+      const info = document.createElement('div');
+      info.className = 'song-info';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'song-title';
+      titleEl.textContent = item.artist ? `${item.title} / ${item.artist}` : item.title;
+      const subEl = document.createElement('div');
+      subEl.className = 'song-sub';
+      subEl.textContent = item.duration > 0 ? formatMediaTime(item.duration) : '--:--';
+      if (item.pitchJsonDriveId) {
+        const tag = document.createElement('span');
+        tag.className = 'guide-ready-tag';
+        tag.textContent = '🎯 お手本あり';
+        subEl.appendChild(tag);
+      }
+      if (cachedAudio) {
+        const tag = document.createElement('span');
+        tag.className = 'cloud-tag';
+        tag.textContent = '📱 端末に保存済';
+        subEl.appendChild(tag);
+      }
+      info.appendChild(titleEl);
+      info.appendChild(subEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'song-item-actions';
+      const busy = state.cloudBusy[item.trackId];
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'btn btn-xs btn-primary';
+      if (busy) {
+        mainBtn.textContent = busy;
+        mainBtn.disabled = true;
+      } else if (cachedAudio && !pitchOutdated) {
+        mainBtn.textContent = '▶ 歌う';
+        mainBtn.addEventListener('click', () => loadLocalTrack(item.trackId));
+      } else {
+        mainBtn.textContent = pitchOutdated ? '⬇ お手本更新' : '⬇ DLして再生';
+        mainBtn.disabled = !state.googleClientId;
+        mainBtn.title = state.googleClientId
+          ? 'Googleドライブから取得して端末(IndexedDB)にキャッシュします'
+          : '設定で Google OAuth クライアントID を登録してください';
+        mainBtn.addEventListener('click', () => downloadLibraryTrack(item.trackId));
+      }
+      actions.appendChild(mainBtn);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-xs btn-danger-outline';
+      delBtn.textContent = '削除';
+      delBtn.disabled = Boolean(busy);
+      delBtn.addEventListener('click', () => deleteLibraryTrack(item.trackId));
+      actions.appendChild(delBtn);
+
+      row.appendChild(iconBox);
+      row.appendChild(info);
+      row.appendChild(actions);
+      dom.cloudLibraryList.appendChild(row);
+    });
   }
 
   /* =========================================================================
@@ -3122,6 +3863,9 @@
             localStorage.removeItem(STORAGE_KEYS.GAS_URL);
           }
         }
+        if (typeof parsed.googleClientId === 'string') {
+          setGoogleClientId(parsed.googleClientId.trim());
+        }
         showToast('共有リンクから設定を読み込みました。', 'success');
       }
     } catch (err) {
@@ -3137,11 +3881,12 @@
   async function handleCopyShareConfig() {
     const gasUrl = (dom.gasUrlInput.value || state.gasUrl || '').trim();
     const ytApiKey = (dom.ytApiKeyInput.value || state.ytApiKey || '').trim();
-    if (!gasUrl && !ytApiKey) {
-      showToast('コピーする設定（GAS URL または APIキー）が入力されていません。', 'error');
+    const googleClientId = (dom.googleClientIdInput.value || state.googleClientId || '').trim();
+    if (!gasUrl && !ytApiKey && !googleClientId) {
+      showToast('コピーする設定（GAS URL / APIキー / クライアントID）が入力されていません。', 'error');
       return;
     }
-    const payload = encodeUtf8Base64(JSON.stringify({ gasUrl, ytApiKey }));
+    const payload = encodeUtf8Base64(JSON.stringify({ gasUrl, ytApiKey, googleClientId }));
     const shareUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#cfg=${payload}`;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -3158,6 +3903,7 @@
   function openSettingsModal() {
     dom.ytApiKeyInput.value = state.ytApiKey;
     dom.gasUrlInput.value = state.gasUrl;
+    dom.googleClientIdInput.value = state.googleClientId;
     dom.gasTestResult.textContent = '';
     validateGasUrlInput(state.gasUrl);
     dom.settingsModal.hidden = false;
@@ -3173,9 +3919,11 @@
     event.preventDefault();
     const apiKey = dom.ytApiKeyInput.value.trim();
     const gasUrl = dom.gasUrlInput.value.trim();
+    const clientId = dom.googleClientIdInput.value.trim();
 
     state.ytApiKey = apiKey;
     state.gasUrl = gasUrl;
+    setGoogleClientId(clientId);
 
     if (apiKey) {
       localStorage.setItem(STORAGE_KEYS.YT_API_KEY, apiKey);
@@ -3195,7 +3943,10 @@
 
     if (state.gasUrl) {
       syncFromGas(false);
+      fetchLibrary(true);
     }
+    renderLocalTracks();
+    renderCloudLibrary();
   }
 
   function handleClearSettings() {
@@ -3204,11 +3955,15 @@
     state.gasUrl = '';
     localStorage.removeItem(STORAGE_KEYS.YT_API_KEY);
     localStorage.removeItem(STORAGE_KEYS.GAS_URL);
+    setGoogleClientId('');
     dom.ytApiKeyInput.value = '';
     dom.gasUrlInput.value = '';
+    dom.googleClientIdInput.value = '';
     dom.gasTestResult.textContent = '';
     validateGasUrlInput('');
     updateGasStatusUI();
+    renderLocalTracks();
+    renderCloudLibrary();
     showToast('API・GAS設定をリセットしました。', 'info');
   }
 
@@ -3248,8 +4003,12 @@
       }
 
       const sheetInfo = diag.spreadsheetName ? `シート「${diag.spreadsheetName}」` : '(旧GASバージョン)';
+      const libInfo =
+        typeof diag.libraryCount === 'number'
+          ? ` / ライブラリ ${diag.libraryCount}件`
+          : '（※ Library未対応の旧GAS: Code.gs を更新して再デプロイしてください）';
       dom.gasTestResult.textContent =
-        `接続成功！${sheetInfo} GET・${postResult}（お気に入り ${favCount}件 / 履歴 ${histCount}件）`;
+        `接続成功！${sheetInfo} GET・${postResult}（お気に入り ${favCount}件 / 履歴 ${histCount}件${libInfo}）`;
     } catch (err) {
       dom.gasTestResult.textContent = `接続失敗: ${err.message}`;
     }
@@ -3471,6 +4230,10 @@
       });
     });
 
+    // Cloud Library
+    dom.driveLoginBtn.addEventListener('click', handleDriveLoginClick);
+    dom.refreshLibraryBtn.addEventListener('click', () => fetchLibrary(false));
+
     // Search & Direct URL
     dom.directUrlForm.addEventListener('submit', handleDirectUrlSubmit);
     dom.searchForm.addEventListener('submit', handleSearchSubmit);
@@ -3563,6 +4326,10 @@
     renderFavorites();
     renderHistory();
     refreshLocalTracksList();
+    renderCloudLibrary();
+    if (state.googleClientId) {
+      loadGisScript().catch(() => {}); // ログインポップアップをクリック直後に開けるよう先読み
+    }
     resizePitchCanvas();
     drawPitchCanvas();
     bindEvents();
@@ -3570,6 +4337,7 @@
 
     if (state.gasUrl) {
       syncFromGas(true);
+      fetchLibrary(true);
     }
   }
 

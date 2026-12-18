@@ -11,9 +11,11 @@ const SPREADSHEET_ID = '';
 
 const SHEET_FAVORITES = 'Favorites';
 const SHEET_HISTORY = 'History';
+const SHEET_LIBRARY = 'Library';
 
 const FAVORITES_HEADERS = ['videoId', 'title', 'channelTitle', 'thumbnail', 'addedAt'];
 const HISTORY_HEADERS = ['id', 'videoId', 'title', 'channelTitle', 'thumbnail', 'sungAt'];
+const LIBRARY_HEADERS = ['trackId', 'title', 'artist', 'driveFileId', 'pitchJsonDriveId', 'duration', 'mimeType', 'updatedAt'];
 const MAX_HISTORY_ROWS = 100;
 
 /**
@@ -32,12 +34,23 @@ function doGet(e) {
     const histSheet = ensureSheet(ss, SHEET_HISTORY, HISTORY_HEADERS);
 
     if (action === 'diagnose') {
+      const libSheet = ensureSheet(ss, SHEET_LIBRARY, LIBRARY_HEADERS);
       return jsonResponse({
         status: 'ok',
         spreadsheetName: ss.getName(),
         favoritesCount: Math.max(0, favSheet.getLastRow() - 1),
         historyCount: Math.max(0, histSheet.getLastRow() - 1),
+        libraryCount: Math.max(0, libSheet.getLastRow() - 1),
+        features: ['library'],
       });
+    }
+
+    if (action === 'listLibrary') {
+      const libSheet = ensureSheet(ss, SHEET_LIBRARY, LIBRARY_HEADERS);
+      const library = readRowsAsObjects(libSheet, LIBRARY_HEADERS)
+        .filter(function (row) { return row.trackId; })
+        .sort(function (a, b) { return String(b.updatedAt).localeCompare(String(a.updatedAt)); });
+      return jsonResponse({ status: 'ok', library: library });
     }
 
     const favorites = readRowsAsObjects(favSheet, FAVORITES_HEADERS).reverse();
@@ -130,6 +143,51 @@ function doPost(e) {
       return jsonResponse({ status: 'ok', action: 'addHistory' });
     }
 
+    if (action === 'addLibraryTrack') {
+      const track = payload.track || {};
+      if (!track.trackId) {
+        throw new Error('trackId が指定されていません');
+      }
+      if (!track.driveFileId) {
+        throw new Error('driveFileId が指定されていません');
+      }
+
+      const sheet = ensureSheet(ss, SHEET_LIBRARY, LIBRARY_HEADERS);
+      const row = [
+        String(track.trackId),
+        String(track.title || ''),
+        String(track.artist || ''),
+        String(track.driveFileId),
+        String(track.pitchJsonDriveId || ''),
+        Number(track.duration) || 0,
+        String(track.mimeType || ''),
+        String(track.updatedAt || new Date().toISOString()),
+      ];
+
+      // trackId で upsert（既存行は上書き。ただしスプレッドシート上で手入力された artist は保持）
+      const rowIndex = findRowByColumnValue(sheet, 1, String(track.trackId));
+      if (rowIndex > 0) {
+        if (!row[2]) {
+          row[2] = String(sheet.getRange(rowIndex, 3).getValue() || '');
+        }
+        sheet.getRange(rowIndex, 1, 1, LIBRARY_HEADERS.length).setValues([row]);
+      } else {
+        sheet.appendRow(row);
+      }
+
+      return jsonResponse({ status: 'ok', action: 'addLibraryTrack', trackId: row[0] });
+    }
+
+    if (action === 'deleteLibraryTrack') {
+      const trackId = String(payload.trackId || '');
+      if (!trackId) {
+        throw new Error('trackId が指定されていません');
+      }
+      const sheet = ensureSheet(ss, SHEET_LIBRARY, LIBRARY_HEADERS);
+      deleteRowsByColumnValue(sheet, 1, trackId);
+      return jsonResponse({ status: 'ok', action: 'deleteLibraryTrack' });
+    }
+
     if (action === 'clearHistory') {
       const sheet = ensureSheet(ss, SHEET_HISTORY, HISTORY_HEADERS);
       const lastRow = sheet.getLastRow();
@@ -157,6 +215,7 @@ function setupSheets() {
   const ss = getTargetSpreadsheet();
   ensureSheet(ss, SHEET_FAVORITES, FAVORITES_HEADERS);
   ensureSheet(ss, SHEET_HISTORY, HISTORY_HEADERS);
+  ensureSheet(ss, SHEET_LIBRARY, LIBRARY_HEADERS);
 }
 
 /* =========================================================================
@@ -223,6 +282,18 @@ function deleteRowsByColumnValue(sheet, colIndex, targetValue) {
       sheet.deleteRow(i + 2);
     }
   }
+}
+
+function findRowByColumnValue(sheet, colIndex, targetValue) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return -1;
+  const values = sheet.getRange(2, colIndex, lastRow - 1, 1).getValues();
+  for (let i = 0; i < values.length; i++) {
+    if (String(values[i][0]) === targetValue) {
+      return i + 2;
+    }
+  }
+  return -1;
 }
 
 function trimOldHistoryRows(sheet, maxRows) {

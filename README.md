@@ -8,9 +8,12 @@ GitHub Pages（フロントエンド）＋ Google Apps Script（バックエン�
 GitKaraoke/
 ├── index.html      # アプリ本体 (HTML)
 ├── styles.css      # ダークモードUIスタイル
-├── app.js          # YouTube制御・Web Audioエフェクト・音程バー・GAS連携
+├── app.js          # YouTube制御・Web Audioエフェクト・音程バー・GAS/Drive連携
+├── pitchWorker.js  # お手本音程の事前解析 Web Worker（YIN）
 ├── gas/
 │   └── Code.gs     # Google Apps Script バックエンドAPI
+├── tools/
+│   └── prepare_track.py  # (任意) demucs ボーカル分離＋お手本JSON生成
 └── README.md       # セットアップ・デプロイ手順書
 ```
 
@@ -32,6 +35,13 @@ GitKaraoke/
 | 列 | A | B | C | D | E | F |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1行目(ヘッダ) | `id` | `videoId` | `title` | `channelTitle` | `thumbnail` | `sungAt` |
+
+#### シート3: `Library`（クラウド楽曲ライブラリ・Googleドライブ連携用）
+| 列 | A | B | C | D | E | F | G | H |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1行目(ヘッダ) | `trackId` | `title` | `artist` | `driveFileId` | `pitchJsonDriveId` | `duration` | `mimeType` | `updatedAt` |
+
+> `artist` 列はスプレッドシート上で自由に手入力できます（アプリから再アップロードしても上書きされません）。
 
 ### 1-2. GAS コードの貼り付けと公開設定
 
@@ -96,6 +106,61 @@ YouTube のキーワード検索（1日100回目安の無料クォータ）を�
 python -m http.server 8080
 ```
 ブラウザで `http://localhost:8080` を開きます（`localhost` はブラウザ上セキュアコンテキストとして扱われるためマイク許可が動作します）。
+
+---
+
+## 5. Googleドライブ連携（クラウドライブラリ）の設定
+
+ローカル音源とお手本音程データを Googleドライブに保存し、PC・スマホのどちらからでもスプレッドシート `Library` 経由で一覧・ダウンロード（端末キャッシュ）できるようにする機能です。**使わない場合は設定不要です。**
+
+> **仕組み**: 音源ファイル本体はブラウザから Google Drive API へ直接アップロード／ダウンロードし、GAS（スプレッドシート）には曲名や Drive のファイルID などのメタデータのみ保存します（GAS のサイズ・時間制限を避けるため）。ダウンロードした曲は端末の IndexedDB にキャッシュされ、2回目以降は通信なし・オフラインで再生できます。
+
+### 5-1. Google Drive API の有効化
+1. [Google Cloud Console](https://console.cloud.google.com/) で、YouTube APIキーと同じプロジェクト（または新規プロジェクト）を選択します。
+2. **「APIとサービス」＞「ライブラリ」** で **「Google Drive API」** を検索し、**「有効にする」** をクリックします。
+
+### 5-2. OAuth 同意画面の設定
+1. **「APIとサービス」＞「OAuth 同意画面」**（または「Google Auth Platform」＞「ブランディング」）を開きます。
+2. User Type は **「外部」** を選択し、アプリ名（例: `GitKaraoke`）・サポートメール・デベロッパー連絡先を入力して保存します。
+3. **スコープ（データアクセス）** に `.../auth/drive.file`（このアプリで作成・開いたファイルのみへのアクセス）を追加します。
+4. 公開ステータスが **「テスト」** の場合は、**「テストユーザー」** に自分の Google アカウントを追加してください（追加したアカウントのみログインできます）。
+
+### 5-3. OAuth 2.0 クライアントID の作成
+1. **「APIとサービス」＞「認証情報」＞「＋認証情報を作成」＞「OAuth クライアント ID」** をクリックします。
+2. アプリケーションの種類: **「ウェブ アプリケーション」**
+3. **承認済みの JavaScript 生成元** に以下を追加します（パスは含めず、オリジンのみ）。
+   - GitHub Pages 本番用: `https://<あなたのGitHubユーザー名>.github.io`
+   - ローカル動作確認用（必要な場合のみ）: `http://localhost:8080`
+4. 「作成」を押し、表示された **クライアントID**（`xxxxxxxx.apps.googleusercontent.com`）をコピーします。（クライアントシークレットは不要です）
+5. アプリ右上の **「⚙️ 設定」** で **「Google OAuth クライアントID」** に貼り付けて保存します。
+   - スマホへは「🔗 設定共有URLをコピー」で GAS URL・APIキーと一緒に引き継げます。
+
+### 5-4. GAS の更新（既にデプロイ済みの場合）
+`Library` シート用 API（`listLibrary` / `addLibraryTrack` / `deleteLibraryTrack`）を追加しているため、[`gas/Code.gs`](gas/Code.gs) を貼り直し、**「デプロイ」＞「デプロイを管理」＞ 編集（鉛筆）＞ バージョン「新バージョン」＞「デプロイ」** で更新してください（URL は変わりません）。設定画面の「GAS接続テスト」で `ライブラリ n件` と表示されれば更新済みです。
+
+### 5-5. 使い方
+1. **「📁 ローカル音源」** タブで音源を取り込み、必要なら「🎯 お手本解析」を実行します。
+2. **「☁️ アップロード」** を押すと（初回は Google ログイン画面が開きます）、Googleドライブの `GitKaraoke` フォルダに音源と `.pitch.json` が保存され、スプレッドシートの `Library` に1行登録されます。
+3. 別の端末で **「☁️ クラウド」** タブを開き、「🔄 同期」→「⬇ DLして再生」で取得・キャッシュされます。キャッシュ済みの曲は「▶ 歌う」で即再生できます。
+4. 片方の端末で再解析した場合は「☁️ お手本を同期」→ もう一方で「⬇ お手本更新」で反映できます。
+
+> **注意**: `drive.file` スコープでは、**このアプリ（同じ OAuth クライアントID）で作成したファイルのみ**読み書きできます。ドライブに手動でアップロードしたファイルは参照できません。また、クライアントIDを作り直すと以前のファイルにアクセスできなくなります。
+
+---
+
+## 6. (任意) AI ボーカル分離＋高精度お手本の事前作成ツール
+
+ブラウザ内の簡易解析（センター抽出）は伴奏の楽器音も拾うため、市販音源では精度が限られます。PC に Python がある場合は [`tools/prepare_track.py`](tools/prepare_track.py) で、AI ボーカル分離（[demucs](https://github.com/facebookresearch/demucs)）＋ 分離したボーカルからの高精度ピッチ解析（`librosa.pyin`）を行えます。
+
+```bash
+pip install demucs librosa soundfile   # ffmpeg も必要
+python tools/prepare_track.py "曲名.mp3"
+# → prepared/曲名/曲名_offvocal.mp3（伴奏）と 曲名.pitch.json（お手本）を出力
+```
+
+出力された **2ファイルを「📁 ローカル音源」タブで同時に選択** すると、伴奏音源とお手本音程が一緒に取り込まれます（`曲名_offvocal` と `曲名.pitch.json` は自動で対応付けされます）。
+
+---
 
 ## 注意事項
 - **ハウリング防止**: マイクON時は、必ず **イヤホンまたはヘッドホン** を装着してください。スピーカーから音が出ている状態でマイクをONにすると音声がループしてハウリングが発生します。

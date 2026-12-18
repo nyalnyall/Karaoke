@@ -401,6 +401,15 @@
             >
               📁 ローカル音源 <span id="localCountBadge" class="count-badge">0</span>
             </button>
+            <button
+              type="button"
+              class="tab-btn"
+              data-tab="cloud"
+              role="tab"
+              aria-selected="false"
+            >
+              ☁️ クラウド <span id="cloudCountBadge" class="count-badge">0</span>
+            </button>
           </div>
 
           <!-- Tab 1: Search & Direct URL -->
@@ -489,18 +498,41 @@
               <input
                 id="localFileInput"
                 type="file"
-                accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.webm"
+                accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.webm,.json"
                 multiple
                 hidden
               />
               <p class="drop-title">🎵 音声 / 動画ファイルをドロップ、または選択</p>
               <p class="drop-sub">MP3 / M4A / WAV / MP4 に対応・端末内(IndexedDB)に保存され、スマホでもBGM音量調整が可能です</p>
+              <p class="drop-sub">同名の <code>.pitch.json</code>（<code>tools/prepare_track.py</code> の出力）を一緒に選ぶと、お手本音程として取り込みます</p>
               <button id="selectLocalFilesBtn" type="button" class="btn btn-primary btn-xs">
                 📂 ファイルを選択して保存
               </button>
             </div>
             <div id="localTracksList" class="song-list">
               <div class="empty-list-msg">保存されたローカル音源はまだありません</div>
+            </div>
+          </div>
+
+          <!-- Tab 5: Cloud Library (Google Drive + Spreadsheet) -->
+          <div id="tab-cloud" class="tab-panel">
+            <div class="list-toolbar">
+              <span class="list-toolbar-note" id="cloudStatusNote">Googleドライブ未ログイン</span>
+              <div class="toolbar-btn-group">
+                <button id="driveLoginBtn" type="button" class="btn btn-xs btn-primary">
+                  🔑 Googleログイン
+                </button>
+                <button id="refreshLibraryBtn" type="button" class="btn btn-xs btn-secondary">
+                  🔄 同期
+                </button>
+              </div>
+            </div>
+            <p class="cloud-help">
+              ローカル音源タブの「☁️ アップロード」で音源とお手本データをGoogleドライブへ保存し、スプレッドシート
+              <code>Library</code> に登録します。ここから「⬇ DL」すると端末にキャッシュされ、次回からはオフラインで再生できます。
+            </p>
+            <div id="cloudLibraryList" class="song-list">
+              <div class="empty-list-msg">クラウドライブラリはまだ空です</div>
             </div>
           </div>
         </div>
@@ -553,6 +585,20 @@
           </p>
         </div>
 
+        <div class="form-field">
+          <label for="googleClientIdInput" class="field-label">Google OAuth クライアントID（ドライブ連携用）</label>
+          <input
+            id="googleClientIdInput"
+            type="text"
+            class="text-input"
+            placeholder="xxxxxxxx.apps.googleusercontent.com"
+            autocomplete="off"
+          />
+          <p class="field-help">
+            クラウドライブラリ（Googleドライブへの音源保存・DL）を使う場合に設定します。取得手順は README の「5.」を参照してください。
+          </p>
+        </div>
+
         <div class="test-connection-row">
           <button id="testGasBtn" type="button" class="btn btn-outline">
             🔌 GAS接続テスト
@@ -567,7 +613,7 @@
             </button>
           </div>
           <p class="field-help">
-            ※ 発行されるURLにはAPIキー・GAS URLが含まれます。ご自身の端末間でのみ使用し、他人へ共有しないでください。
+            ※ 発行されるURLにはAPIキー・GAS URL・OAuthクライアントIDが含まれます。ご自身の端末間でのみ使用し、他人へ共有しないでください。
           </p>
         </div>
 
