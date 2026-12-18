@@ -352,6 +352,31 @@ input {
   background: rgba(0, 229, 255, 0.08);
 }
 
+.history-filter {
+  margin: 0 0 8px;
+}
+
+.history-tag {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 0.66rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.history-tag-local {
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.history-tag-gas {
+  color: var(--cyan);
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  background: rgba(0, 229, 255, 0.08);
+}
+
 .cloud-help {
   font-size: 0.76rem;
   color: var(--text-secondary);

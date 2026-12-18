@@ -8,7 +8,8 @@
     YT_API_KEY: 'gitkaraoke_yt_api_key',
     GAS_URL: 'gitkaraoke_gas_url',
     FAVORITES: 'gitkaraoke_favorites_cache',
-    HISTORY: 'gitkaraoke_history_cache',
+    HISTORY: 'gitkaraoke_history_cache', // GAS(スプレッドシート)履歴のキャッシュ
+    LOCAL_HISTORY: 'gitkaraoke_history_local', // この端末の歌唱履歴
     QUOTA: 'gitkaraoke_yt_quota',
     MIXER: 'gitkaraoke_mixer_prefs',
     GOOGLE_CLIENT_ID: 'gitkaraoke_google_client_id',
@@ -59,7 +60,9 @@
     gasUrl: localStorage.getItem(STORAGE_KEYS.GAS_URL) || '',
     googleClientId: localStorage.getItem(STORAGE_KEYS.GOOGLE_CLIENT_ID) || '',
     favorites: loadJson(STORAGE_KEYS.FAVORITES, []),
-    history: loadJson(STORAGE_KEYS.HISTORY, []),
+    localHistory: loadLocalHistoryWithMigration(), // 先に実行（旧 HISTORY の移行を反映させるため）
+    history: loadJson(STORAGE_KEYS.HISTORY, []), // GAS 履歴キャッシュ
+    historyFilter: 'all', // 'all' | 'local' | 'gas'
     searchResults: [],
     currentSong: null,
 
@@ -73,6 +76,10 @@
     lowLatencyMode: false,
     monitorMode: 'full', // 'full' | 'wetOnly' | 'off'
     isMobile: /iPhone|iPad|iPod|Android/i.test(navigator.userAgent),
+    // iPadOS は Mac と同じ UA を返すためタッチ点数でも判定
+    isIOS:
+      /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
 
     // YouTube IFrame API
     ytApiReady: false,
@@ -240,6 +247,7 @@
     searchResultsList: document.getElementById('searchResultsList'),
     favoritesList: document.getElementById('favoritesList'),
     historyList: document.getElementById('historyList'),
+    historyFilterGroup: document.getElementById('historyFilterGroup'),
     favCountBadge: document.getElementById('favCountBadge'),
     historyCountBadge: document.getElementById('historyCountBadge'),
     localCountBadge: document.getElementById('localCountBadge'),
@@ -307,6 +315,22 @@
     } catch (err) {
       console.warn('localStorage write failed:', err);
     }
+  }
+
+  /**
+   * 端末履歴の初回移行: 旧版は GAS 未設定時に HISTORY キーへ端末履歴を保存していたため、
+   * GAS 未設定ならそれを端末履歴として引き継ぎ、HISTORY は GAS キャッシュ専用にする。
+   */
+  function loadLocalHistoryWithMigration() {
+    const existing = loadJson(STORAGE_KEYS.LOCAL_HISTORY, null);
+    if (Array.isArray(existing)) return existing;
+    let migrated = [];
+    if (!localStorage.getItem(STORAGE_KEYS.GAS_URL)) {
+      migrated = loadJson(STORAGE_KEYS.HISTORY, []);
+      localStorage.removeItem(STORAGE_KEYS.HISTORY);
+    }
+    saveJson(STORAGE_KEYS.LOCAL_HISTORY, migrated);
+    return migrated;
   }
 
   function decodeHtmlEntities(str) {
@@ -1078,8 +1102,8 @@
   }
 
   /**
-   * 音源Blob → (L+R)*0.5 モノラル化 → 120Hz〜1200Hz バンドパス → 16kHz(不可なら22.05kHz)
-   * へダウンサンプリングした Float32Array を返す。
+   * 音源Blob → デコード → ステレオのまま 16kHz(不可なら22.05kHz) へリサンプル。
+   * センター抽出・ボーカル帯域の重み付けは Worker 側（STFT）で行う。
    */
   async function prepareVocalBandSamples(blob) {
     const arrayBuf = await blob.arrayBuffer();
@@ -1095,53 +1119,17 @@
     for (const targetRate of GUIDE_ANALYSIS_RATES) {
       try {
         const length = Math.ceil(decoded.duration * targetRate);
-        const offline = createOfflineCtx(1, length, targetRate);
-
+        const offline = createOfflineCtx(2, length, targetRate);
         const src = offline.createBufferSource();
-        src.buffer = decoded;
-
-        // ステレオ→モノラル (speakers ダウンミックス = (L+R)*0.5)
-        const monoSum = offline.createGain();
-        monoSum.channelCount = 1;
-        monoSum.channelCountMode = 'explicit';
-        monoSum.channelInterpretation = 'speakers';
-
-        // ボーカル帯域 120Hz〜1200Hz（各2段で 24dB/oct）
-        const chain = [
-          ['highpass', 120],
-          ['highpass', 120],
-          ['lowpass', 1200],
-          ['lowpass', 1200],
-        ].map(([type, freq]) => {
-          const f = offline.createBiquadFilter();
-          f.type = type;
-          f.frequency.value = freq;
-          f.Q.value = 0.707;
-          return f;
-        });
-
-        src.connect(monoSum);
-        let node = monoSum;
-        chain.forEach((f) => {
-          node.connect(f);
-          node = f;
-        });
-        node.connect(offline.destination);
+        src.buffer = decoded; // モノラル音源は speakers アップミックスで L=R になる
+        src.connect(offline.destination);
         src.start(0);
 
         const rendered = await renderOfflineCompat(offline);
-        const samples = new Float32Array(rendered.getChannelData(0));
-
-        // ラウドネス正規化（Worker 側の無音ゲート閾値を曲の音量に依存させない）
-        let sumSq = 0;
-        for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
-        const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
-        if (rms > 1e-6) {
-          const gain = Math.min(30, 0.1 / rms);
-          for (let i = 0; i < samples.length; i++) samples[i] *= gain;
-        }
-
-        return { samples, sampleRate: targetRate, duration: decoded.duration };
+        const left = new Float32Array(rendered.getChannelData(0));
+        const right =
+          rendered.numberOfChannels > 1 ? new Float32Array(rendered.getChannelData(1)) : new Float32Array(left);
+        return { left, right, sampleRate: targetRate, duration: decoded.duration };
       } catch (err) {
         lastErr = err;
       }
@@ -1149,11 +1137,11 @@
     throw lastErr || new Error('ダウンサンプリングに失敗しました');
   }
 
-  function runPitchWorker(samples, sampleRate, onProgress) {
+  function runPitchWorker({ left, right }, sampleRate, onProgress) {
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218a');
+        worker = new Worker('./pitchWorker.js?v=20261218b');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -1174,7 +1162,7 @@
         worker.terminate();
         reject(new Error(err.message || '解析Workerの読込に失敗しました'));
       };
-      worker.postMessage({ samples, sampleRate, dt: GUIDE_DT }, [samples.buffer]);
+      worker.postMessage({ left, right, sampleRate, dt: GUIDE_DT }, [left.buffer, right.buffer]);
     });
   }
 
@@ -1203,10 +1191,10 @@
 
       showToast(`「${record.title}」のお手本音程を解析しています…`, 'info');
       setAnalyzeProgress(trackId, 2);
-      const { samples, sampleRate } = await prepareVocalBandSamples(record.blob);
+      const { left, right, sampleRate } = await prepareVocalBandSamples(record.blob);
       setAnalyzeProgress(trackId, 15);
 
-      const pitchTrack = await runPitchWorker(samples, sampleRate, (pct) => {
+      const pitchTrack = await runPitchWorker({ left, right }, sampleRate, (pct) => {
         setAnalyzeProgress(trackId, 15 + Math.round(pct * 0.84));
       });
 
@@ -2246,8 +2234,16 @@
         autoGainControl: false,
       };
 
+      // iOS: エコーキャンセル(音声処理)を有効にすると OS が「通話モード」になり、
+      // YouTube/BGM を含む再生音全体の音量が大きく下げられるため、常に OFF で取得する。
+      if (state.isIOS) {
+        setIosAudioSessionType('play-and-record');
+      }
+
       let stream;
-      if (state.lowLatencyMode) {
+      if (state.isIOS) {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: lowLatencyConstraints });
+      } else if (state.lowLatencyMode) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({ audio: lowLatencyConstraints });
         } catch (constraintErr) {
@@ -2433,7 +2429,12 @@
       updateMicUI(true);
       updateLatencyBadge();
       startPitchLoop();
-      showToast('マイクをONにしました。ハウリング防止のためイヤホンをご使用ください。', 'success');
+      showToast(
+        state.isIOS
+          ? 'マイクをONにしました（iPhoneでは音量低下を防ぐためエコーキャンセルOFF・イヤホン必須）。'
+          : 'マイクをONにしました。ハウリング防止のためイヤホンをご使用ください。',
+        'success'
+      );
     } catch (err) {
       console.error('Microphone error:', err);
       let msg = `マイクの起動に失敗しました。(${err.name})`;
@@ -2505,12 +2506,28 @@
     state.guideLiveMidi = null;
     state.guideCurrentHit = false;
 
+    if (state.isIOS) {
+      // マイク解放後に再生用セッションへ戻し、下がった再生音量を元に戻す
+      setIosAudioSessionType('playback');
+    }
+
     updateMicUI(false);
     updateLatencyBadge();
     resetPitchDisplay();
     updateGuideScoreUI();
     drawPitchCanvas();
     ensureGuideRenderLoop();
+  }
+
+  /** Safari 16.4+ の Audio Session API（未対応ブラウザでは何もしない） */
+  function setIosAudioSessionType(type) {
+    try {
+      if (navigator.audioSession && 'type' in navigator.audioSession) {
+        navigator.audioSession.type = type;
+      }
+    } catch (err) {
+      console.warn('audioSession.type set failed:', err);
+    }
   }
 
   function clearActiveVoiceNodes() {
@@ -3554,46 +3571,64 @@
       sungAt: new Date().toISOString(),
     };
 
-    state.history.unshift(entry);
-    if (state.history.length > 50) {
-      state.history = state.history.slice(0, 50);
+    // 端末履歴には常に保存
+    state.localHistory.unshift(entry);
+    if (state.localHistory.length > 100) {
+      state.localHistory = state.localHistory.slice(0, 100);
     }
-    saveJson(STORAGE_KEYS.HISTORY, state.history);
+    saveJson(STORAGE_KEYS.LOCAL_HISTORY, state.localHistory);
     renderHistory();
 
     if (state.gasUrl) {
       try {
         await gasPost({ action: 'addHistory', entry });
+        state.history.unshift(entry);
+        state.history = state.history.slice(0, 100);
+        saveJson(STORAGE_KEYS.HISTORY, state.history);
+        renderHistory();
         updateGasStatusUI('ok');
-        showToast('歌唱履歴をスプレッドシートに保存しました！', 'success');
+        showToast('歌唱履歴を端末とスプレッドシートに保存しました！', 'success');
       } catch (err) {
         updateGasStatusUI('error', err.message);
-        showToast(`GAS履歴保存エラー: ${err.message}`, 'error');
+        showToast(`端末には保存しましたが、GAS履歴保存に失敗しました: ${err.message}`, 'error');
       }
     } else {
-      showToast('歌唱履歴をローカルに保存しました。', 'success');
+      showToast('歌唱履歴を端末に保存しました。', 'success');
     }
   }
 
   async function clearAllHistory() {
-    if (state.history.length === 0) return;
-    if (!window.confirm('歌唱履歴をすべて削除しますか？')) return;
+    const filter = state.historyFilter;
+    const clearLocal = filter !== 'gas';
+    const clearGas = filter !== 'local' && Boolean(state.gasUrl);
+    if ((!clearLocal || state.localHistory.length === 0) && (!clearGas || state.history.length === 0)) {
+      showToast('削除する履歴がありません。', 'info');
+      return;
+    }
+    const targetLabel =
+      clearLocal && clearGas ? 'この端末とスプレッドシート(GAS)の両方' : clearLocal ? 'この端末' : 'スプレッドシート(GAS)';
+    if (!window.confirm(`${targetLabel}の歌唱履歴をすべて削除しますか？`)) return;
 
-    state.history = [];
-    saveJson(STORAGE_KEYS.HISTORY, state.history);
+    if (clearLocal) {
+      state.localHistory = [];
+      saveJson(STORAGE_KEYS.LOCAL_HISTORY, state.localHistory);
+    }
     renderHistory();
 
-    if (state.gasUrl) {
+    if (clearGas) {
       try {
         await gasPost({ action: 'clearHistory' });
+        state.history = [];
+        saveJson(STORAGE_KEYS.HISTORY, state.history);
+        renderHistory();
         updateGasStatusUI('ok');
-        showToast('スプレッドシートの歌唱履歴をクリアしました。', 'info');
+        showToast(`${targetLabel}の歌唱履歴をクリアしました。`, 'info');
       } catch (err) {
         updateGasStatusUI('error', err.message);
         showToast(`GAS履歴クリアエラー: ${err.message}`, 'error');
       }
     } else {
-      showToast('歌唱履歴をクリアしました。', 'info');
+      showToast(`${targetLabel}の歌唱履歴をクリアしました。`, 'info');
     }
   }
 
@@ -3705,29 +3740,84 @@
     });
   }
 
+  /** 端末履歴とGAS履歴を id で統合（両方にある行は両方のタグ） */
+  function getMergedHistory() {
+    const byId = new Map();
+    const add = (entry, source) => {
+      if (!entry || !entry.videoId) return;
+      const key = entry.id || `${entry.videoId}_${entry.sungAt}`;
+      const cur = byId.get(key);
+      if (cur) {
+        cur.sources.add(source);
+      } else {
+        byId.set(key, { entry, sources: new Set([source]) });
+      }
+    };
+    state.localHistory.forEach((e) => add(e, 'local'));
+    if (state.gasUrl) state.history.forEach((e) => add(e, 'gas'));
+    return Array.from(byId.values()).sort((a, b) =>
+      String(b.entry.sungAt || '').localeCompare(String(a.entry.sungAt || ''))
+    );
+  }
+
   function renderHistory() {
-    dom.historyCountBadge.textContent = String(state.history.length);
+    const merged = getMergedHistory();
+    const filter = state.historyFilter;
+    const visible = merged.filter((row) => filter === 'all' || row.sources.has(filter));
+
+    dom.historyCountBadge.textContent = String(merged.length);
     dom.historyList.innerHTML = '';
 
-    if (state.history.length === 0) {
+    if (dom.historyFilterGroup) {
+      dom.historyFilterGroup.querySelectorAll('.seg-btn').forEach((btn) => {
+        const f = btn.dataset.historyFilter;
+        btn.classList.toggle('active', f === filter);
+        const count = f === 'all' ? merged.length : merged.filter((r) => r.sources.has(f)).length;
+        const base = f === 'all' ? 'すべて' : f === 'local' ? '📱 この端末' : '☁️ GAS';
+        btn.textContent = `${base} (${count})`;
+        if (f === 'gas') btn.disabled = !state.gasUrl;
+      });
+    }
+    if (dom.clearHistoryBtn) {
+      dom.clearHistoryBtn.textContent =
+        filter === 'local' ? '🗑 端末の履歴をクリア' : filter === 'gas' ? '🗑 GAS履歴をクリア' : '🗑 履歴クリア';
+    }
+
+    if (visible.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-list-msg';
-      empty.textContent = '歌唱履歴はまだありません';
+      empty.textContent =
+        filter === 'gas' && !state.gasUrl ? 'GAS URL が未設定です' : '歌唱履歴はまだありません';
       dom.historyList.appendChild(empty);
       return;
     }
 
-    state.history.forEach((entry) => {
+    visible.forEach(({ entry, sources }) => {
       const dateStr = formatTimestamp(entry.sungAt);
       const subText = dateStr ? `${dateStr} • ${entry.channelTitle}` : entry.channelTitle;
-      dom.historyList.appendChild(
-        createSongItemElement(entry, {
-          subText,
-          showFavoriteToggle: true,
-        })
-      );
+      const item = createSongItemElement(entry, {
+        subText,
+        showFavoriteToggle: true,
+      });
+      const subEl = item.querySelector('.song-sub');
+      if (subEl) {
+        if (sources.has('local')) {
+          const tag = document.createElement('span');
+          tag.className = 'history-tag history-tag-local';
+          tag.textContent = '📱 端末';
+          subEl.appendChild(tag);
+        }
+        if (sources.has('gas')) {
+          const tag = document.createElement('span');
+          tag.className = 'history-tag history-tag-gas';
+          tag.textContent = '☁️ GAS';
+          subEl.appendChild(tag);
+        }
+      }
+      dom.historyList.appendChild(item);
     });
   }
+
 
   /* =========================================================================
    * Settings Modal & Mixer Preferences
@@ -4242,6 +4332,14 @@
     dom.refreshGasBtn1.addEventListener('click', () => syncFromGas(false));
     dom.refreshGasBtn2.addEventListener('click', () => syncFromGas(false));
     dom.clearHistoryBtn.addEventListener('click', clearAllHistory);
+    if (dom.historyFilterGroup) {
+      dom.historyFilterGroup.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn || !btn.dataset.historyFilter || btn.disabled) return;
+        state.historyFilter = btn.dataset.historyFilter;
+        renderHistory();
+      });
+    }
 
     // Settings Modal
     dom.openSettingsBtn.addEventListener('click', openSettingsModal);
@@ -4318,6 +4416,12 @@
 
     applyShareConfigFromHash();
     restoreMixerPrefs();
+    if (state.isIOS && dom.lowLatencyToggle) {
+      dom.lowLatencyToggle.checked = true;
+      dom.lowLatencyToggle.disabled = true;
+      dom.lowLatencyToggle.parentElement.title =
+        'iPhone/iPad では再生音量の低下（通話モード）を防ぐため、エコーキャンセルは常にOFFです';
+    }
     updateMobileBgmNotice();
     updateQuotaUI();
     updateGasStatusUI();

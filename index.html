@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218a" />
+  <meta name="build-version" content="20261218b" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218a" />
+  <link rel="stylesheet" href="./styles.css?v=20261218b" />
 </head>
 <body>
   <div class="app-shell">
@@ -487,6 +487,11 @@
                 </button>
               </div>
             </div>
+            <div id="historyFilterGroup" class="segmented-3 history-filter" role="radiogroup" aria-label="履歴の表示対象">
+              <button type="button" class="seg-btn active" data-history-filter="all">すべて</button>
+              <button type="button" class="seg-btn" data-history-filter="local">📱 この端末</button>
+              <button type="button" class="seg-btn" data-history-filter="gas">☁️ GAS</button>
+            </div>
             <div id="historyList" class="song-list">
               <div class="empty-list-msg">歌唱履歴はまだありません</div>
             </div>
@@ -640,6 +645,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218a"></script>
+  <script src="./app.js?v=20261218b"></script>
 </body>
 </html>
