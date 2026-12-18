@@ -2925,3 +2925,165 @@ body.is-fullscreen .video-wrapper.fs-active .fs-controls {
     font-size: 0.74rem;
   }
 }
+
+/* =========================================================================
+ * マイリスト（Phase 10）
+ * ========================================================================= */
+.mylist-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mylist-row {
+  cursor: pointer;
+}
+
+.mylist-row:hover {
+  border-color: var(--border-strong);
+}
+
+.mylist-thumb {
+  display: grid;
+  place-items: center;
+  font-size: 1.35rem;
+  overflow: hidden;
+}
+
+.mylist-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mylist-current {
+  border-color: rgba(0, 229, 255, 0.55);
+  box-shadow: inset 3px 0 0 var(--cyan);
+}
+
+.mylist-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mylist-detail-name {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mylist-rename {
+  flex: 1;
+}
+
+.mylist-detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mylist-import {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mylist-import-text {
+  resize: vertical;
+  min-height: 80px;
+  font-size: 0.78rem;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+.btn.armed {
+  background: var(--red);
+  color: #fff;
+  border-color: var(--red);
+}
+
+.mylist-picker {
+  max-width: 440px;
+}
+
+.mylist-picker-song {
+  margin: 0 0 10px;
+  font-weight: 600;
+  color: var(--cyan);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mylist-picker-lists {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 46vh;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+
+.mylist-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mylist-picker-row.checked {
+  border-color: rgba(0, 229, 255, 0.55);
+  background: rgba(0, 229, 255, 0.08);
+}
+
+.mylist-check {
+  width: 22px;
+  text-align: center;
+  font-weight: 800;
+  color: var(--cyan);
+}
+
+.mylist-picker-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 再生中のリスト表示（曲名の横） */
+.queue-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.queue-info {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #c4b5fd;
+  white-space: nowrap;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queue-bar .btn-xs {
+  padding: 3px 7px;
+}

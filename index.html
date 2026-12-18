@@ -12,14 +12,14 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="GitKaraoke" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218s" />
+  <meta name="build-version" content="20261218t" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218s" />
+  <link rel="stylesheet" href="./styles.css?v=20261218t" />
 </head>
 <body>
   <div class="app-shell">
@@ -54,6 +54,12 @@
           <div class="now-playing-row">
             <span class="now-playing-icon" aria-hidden="true">🎬</span>
             <div class="now-playing-meta" id="nowPlayingMeta">曲が選択されていません</div>
+            <div id="queueBar" class="queue-bar" hidden>
+              <span id="queueInfo" class="queue-info"></span>
+              <button id="queuePrevBtn" type="button" class="btn btn-xs btn-secondary" title="リストの前の曲">⏪</button>
+              <button id="queueNextBtn" type="button" class="btn btn-xs btn-secondary" title="リストの次の曲">⏩</button>
+              <button id="queueStopBtn" type="button" class="btn btn-xs btn-outline" title="リストの連続再生をやめる">✕</button>
+            </div>
           </div>
 
           <div class="video-wrapper">
@@ -163,6 +169,9 @@
               <button id="saveHistoryBtn" class="btn btn-accent" type="button" disabled title="履歴に保存">
                 <span class="bi">📝</span><span class="bl">履歴に保存</span>
               </button>
+              <button id="addToMylistBtn" class="btn btn-outline" type="button" disabled title="マイリストに追加">
+                <span class="bi">📃</span><span class="bl">リストに追加</span>
+              </button>
             </div>
           </div>
         </div>
@@ -263,6 +272,9 @@
                 <button type="button" class="tab-btn" data-tab="history" role="tab" aria-selected="false">
                   🕒 履歴 <span id="historyCountBadge" class="count-badge">0</span>
                 </button>
+                <button type="button" class="tab-btn" data-tab="mylist" role="tab" aria-selected="false">
+                  📃 マイリスト <span id="mylistCountBadge" class="count-badge">0</span>
+                </button>
                 <button type="button" class="tab-btn" data-tab="local" role="tab" aria-selected="false">
                   📁 ローカル <span id="localCountBadge" class="count-badge">0</span>
                 </button>
@@ -354,6 +366,53 @@
                 </div>
                 <div id="historyList" class="song-list">
                   <div class="empty-list-msg">歌唱履歴はまだありません</div>
+                </div>
+              </div>
+
+              <!-- Tab: My Lists（端末保存） -->
+              <div id="tab-mylist" class="tab-panel">
+                <div id="mylistIndexView" class="mylist-view">
+                  <div class="list-toolbar">
+                    <span class="list-toolbar-note">この端末に保存されるリスト</span>
+                    <div class="toolbar-btn-group">
+                      <button id="mylistNewBtn" type="button" class="btn btn-xs btn-primary">＋ 新しいリスト</button>
+                      <button id="mylistImportToggleBtn" type="button" class="btn btn-xs btn-secondary" title="書き出したリストのテキストを貼り付けて取り込みます">📥 取り込み</button>
+                    </div>
+                  </div>
+                  <form id="mylistNewForm" class="inline-form" hidden>
+                    <input id="mylistNewName" type="text" class="text-input" placeholder="リスト名（例: 十八番）" maxlength="40" autocomplete="off" />
+                    <button type="submit" class="btn btn-xs btn-primary">作成</button>
+                  </form>
+                  <div id="mylistImportBox" class="mylist-import" hidden>
+                    <textarea id="mylistImportText" class="text-input mylist-import-text" rows="4" placeholder="「📤 書き出し」でコピーしたテキストを貼り付け"></textarea>
+                    <div class="toolbar-btn-group">
+                      <button id="mylistImportBtn" type="button" class="btn btn-xs btn-primary">取り込む</button>
+                    </div>
+                  </div>
+                  <div id="mylistIndexList" class="song-list"></div>
+                </div>
+
+                <div id="mylistDetailView" class="mylist-view" hidden>
+                  <div class="mylist-detail-head">
+                    <button id="mylistBackBtn" type="button" class="btn btn-xs btn-secondary">← 一覧</button>
+                    <h3 id="mylistDetailName" class="mylist-detail-name"></h3>
+                    <form id="mylistRenameForm" class="inline-form mylist-rename" hidden>
+                      <input id="mylistRenameInput" type="text" class="text-input" maxlength="40" autocomplete="off" />
+                      <button type="submit" class="btn btn-xs btn-primary">保存</button>
+                    </form>
+                  </div>
+                  <div class="mylist-detail-actions">
+                    <button id="mylistPlayBtn" type="button" class="btn btn-xs btn-primary">▶ 最初から</button>
+                    <button id="mylistShuffleBtn" type="button" class="btn btn-xs btn-secondary">🔀 シャッフル</button>
+                    <label class="lyrics-toggle" title="曲が終わったら10秒後に次の曲を自動で再生します">
+                      <input id="mylistAutoNextToggle" type="checkbox" checked /> 自動で次へ
+                    </label>
+                    <span class="fs-spacer"></span>
+                    <button id="mylistRenameBtn" type="button" class="btn btn-xs btn-outline" title="名前を変更">✏️</button>
+                    <button id="mylistExportBtn" type="button" class="btn btn-xs btn-outline" title="このリストをテキストでコピー（別の端末・ホーム画面アプリへの移行用）">📤 書き出し</button>
+                    <button id="mylistDeleteBtn" type="button" class="btn btn-xs btn-danger-outline">🗑 削除</button>
+                  </div>
+                  <div id="mylistItems" class="song-list"></div>
                 </div>
               </div>
 
@@ -728,12 +787,30 @@
     </div>
   </div>
 
+  <!-- My List Picker（追加先を選ぶ） -->
+  <div id="mylistPicker" class="modal-backdrop" hidden>
+    <div class="modal-dialog mylist-picker" role="dialog" aria-modal="true" aria-labelledby="mylistPickerTitle">
+      <div class="modal-header">
+        <h2 id="mylistPickerTitle">📃 マイリストに追加</h2>
+        <button id="mylistPickerClose" type="button" class="icon-close-btn" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="mylistPickerSong" class="mylist-picker-song"></p>
+        <div id="mylistPickerLists" class="mylist-picker-lists"></div>
+        <form id="mylistPickerNewForm" class="inline-form">
+          <input id="mylistPickerNewName" type="text" class="text-input" placeholder="新しいリスト名" maxlength="40" autocomplete="off" />
+          <button type="submit" class="btn btn-xs btn-primary">作成して追加</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218s"></script>
+  <script src="./app.js?v=20261218t"></script>
 </body>
 </html>

@@ -16,6 +16,8 @@
     GUIDE_AUTOFOLLOW: 'gitkaraoke_guide_autofollow',
     LYRICS: 'gitkaraoke_lyrics_v1', // 歌詞本文のキャッシュ（最大200曲）
     LYRICS_PREFS: 'gitkaraoke_lyrics_prefs_v1', // 曲ごとの歌詞の選択（LRCLIB id）とずれ
+    MYLISTS: 'gitkaraoke_mylists_v1',
+    QUEUE_AUTONEXT: 'gitkaraoke_queue_autonext',
     LYRICS_OVERLAY: 'gitkaraoke_lyrics_overlay',
     LYRICS_STYLE: 'gitkaraoke_lyrics_style',
     VOICE_STYLE: 'gitkaraoke_voice_style',
@@ -291,6 +293,40 @@
     lyricsSyncControls: document.getElementById('lyricsSyncControls'),
     lyricsOffsetInput: document.getElementById('lyricsOffsetInput'),
     videoWrapper: document.querySelector('.video-wrapper'),
+    mylistCountBadge: document.getElementById('mylistCountBadge'),
+    mylistIndexView: document.getElementById('mylistIndexView'),
+    mylistDetailView: document.getElementById('mylistDetailView'),
+    mylistIndexList: document.getElementById('mylistIndexList'),
+    mylistNewBtn: document.getElementById('mylistNewBtn'),
+    mylistNewForm: document.getElementById('mylistNewForm'),
+    mylistNewName: document.getElementById('mylistNewName'),
+    mylistImportToggleBtn: document.getElementById('mylistImportToggleBtn'),
+    mylistImportBox: document.getElementById('mylistImportBox'),
+    mylistImportText: document.getElementById('mylistImportText'),
+    mylistImportBtn: document.getElementById('mylistImportBtn'),
+    mylistBackBtn: document.getElementById('mylistBackBtn'),
+    mylistDetailName: document.getElementById('mylistDetailName'),
+    mylistRenameForm: document.getElementById('mylistRenameForm'),
+    mylistRenameInput: document.getElementById('mylistRenameInput'),
+    mylistRenameBtn: document.getElementById('mylistRenameBtn'),
+    mylistPlayBtn: document.getElementById('mylistPlayBtn'),
+    mylistShuffleBtn: document.getElementById('mylistShuffleBtn'),
+    mylistAutoNextToggle: document.getElementById('mylistAutoNextToggle'),
+    mylistExportBtn: document.getElementById('mylistExportBtn'),
+    mylistDeleteBtn: document.getElementById('mylistDeleteBtn'),
+    mylistItems: document.getElementById('mylistItems'),
+    mylistPicker: document.getElementById('mylistPicker'),
+    mylistPickerClose: document.getElementById('mylistPickerClose'),
+    mylistPickerSong: document.getElementById('mylistPickerSong'),
+    mylistPickerLists: document.getElementById('mylistPickerLists'),
+    mylistPickerNewForm: document.getElementById('mylistPickerNewForm'),
+    mylistPickerNewName: document.getElementById('mylistPickerNewName'),
+    addToMylistBtn: document.getElementById('addToMylistBtn'),
+    queueBar: document.getElementById('queueBar'),
+    queueInfo: document.getElementById('queueInfo'),
+    queuePrevBtn: document.getElementById('queuePrevBtn'),
+    queueNextBtn: document.getElementById('queueNextBtn'),
+    queueStopBtn: document.getElementById('queueStopBtn'),
     fullscreenBtn: document.getElementById('fullscreenBtn'),
     fsControls: document.getElementById('fsControls'),
     fsHotzone: document.getElementById('fsHotzone'),
@@ -625,6 +661,7 @@
 
   function loadSong(song) {
     if (!song || !song.videoId) return;
+    if (!queueLoading) clearQueue();
 
     state.playerMode = 'youtube';
     state.currentLocalTrack = null;
@@ -675,6 +712,12 @@
   }
 
   function updateNowPlayingUI() {
+    if (dom.addToMylistBtn) {
+      dom.addToMylistBtn.disabled = !(
+        (state.playerMode === 'local' && state.currentLocalTrack) ||
+        (state.playerMode !== 'local' && state.currentSong)
+      );
+    }
     if (state.playerMode === 'local' && state.currentLocalTrack) {
       dom.nowPlayingMeta.textContent = `📁 ${state.currentLocalTrack.title}`;
       dom.favoriteCurrentBtn.classList.remove('favorited');
@@ -1092,6 +1135,7 @@
   }
 
   async function loadLocalTrack(trackId) {
+    if (!queueLoading) clearQueue();
     try {
       const record = await dbGetTrackById(trackId);
       if (!record || !record.blob || record.blob.size === 0) {
@@ -1208,6 +1252,7 @@
 
   function renderLocalTracks() {
     if (!dom.localTracksList || !dom.localCountBadge) return;
+    if (dom.mylistDetailView && !dom.mylistDetailView.hidden) renderMylists(); // 端末の音源有無の表示を更新
     dom.localCountBadge.textContent = String(state.localTracks.length);
     dom.localTracksList.innerHTML = '';
 
@@ -1311,6 +1356,14 @@
         actions.appendChild(uploadBtn);
       }
 
+      const addListBtn = document.createElement('button');
+      addListBtn.type = 'button';
+      addListBtn.className = 'btn btn-xs btn-outline';
+      addListBtn.textContent = '＋';
+      addListBtn.title = 'マイリストに追加';
+      addListBtn.addEventListener('click', () => openMylistPicker(mylistItemFromLocal(track)));
+      actions.appendChild(addListBtn);
+
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn btn-xs btn-danger-outline';
@@ -1390,7 +1443,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218s');
+        worker = new Worker('./pitchWorker.js?v=20261218t');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -5761,6 +5814,16 @@
     playButton.addEventListener('click', () => (options.onPlay ? options.onPlay(song) : loadSong(song)));
     actions.appendChild(playButton);
 
+    if (!options.hideAddToList) {
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'btn btn-xs btn-outline';
+      addBtn.textContent = '＋';
+      addBtn.title = 'マイリストに追加';
+      addBtn.addEventListener('click', () => openMylistPicker(mylistItemFromSong(song)));
+      actions.appendChild(addBtn);
+    }
+
     if (options.showFavoriteToggle) {
       const isFav = state.favorites.some((f) => f.videoId === song.videoId);
       const favBtn = document.createElement('button');
@@ -6137,7 +6200,9 @@
       return;
     }
     if (backGuard.depth > 0) backGuard.depth -= 1;
-    if (dom.videoWrapper && dom.videoWrapper.classList.contains('pseudo-fullscreen')) {
+    if (dom.mylistPicker && !dom.mylistPicker.hidden) {
+      closeMylistPicker(true);
+    } else if (dom.videoWrapper && dom.videoWrapper.classList.contains('pseudo-fullscreen')) {
       exitPseudoFullscreen(true);
     } else if (!dom.settingsModal.hidden) {
       closeSettingsModal(true);
@@ -6837,6 +6902,607 @@
     });
   }
 
+  /* =========================================================================
+   * マイリスト（Phase 10）: 端末保存のリスト・追加先の選択・連続再生（キュー）・書き出し/取り込み
+   * ========================================================================= */
+  const MYLIST_MAX_LISTS = 50;
+  const MYLIST_MAX_ITEMS = 300;
+  let mylists = [];
+  let mylistView = ''; // '' = 一覧, それ以外 = 表示中のリスト id
+  let pickerItem = null;
+  let queue = null; // { listId, keys: [...], pos, shuffle }
+  let queueLoading = false;
+
+  function loadMylists() {
+    const data = loadJson(STORAGE_KEYS.MYLISTS, []);
+    mylists = Array.isArray(data) ? data.filter((l) => l && l.id && Array.isArray(l.items)) : [];
+  }
+
+  function saveMylists() {
+    saveJson(STORAGE_KEYS.MYLISTS, mylists);
+  }
+
+  function newId(prefix) {
+    return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function mylistItemFromSong(song) {
+    return {
+      key: `yt:${song.videoId}`,
+      type: 'yt',
+      videoId: song.videoId,
+      title: song.title || `YouTube動画 (${song.videoId})`,
+      channelTitle: song.channelTitle || 'YouTube',
+      thumbnail: song.thumbnail || getThumbnailUrl(song.videoId),
+    };
+  }
+
+  function mylistItemFromLocal(track) {
+    return {
+      key: `local:${track.id}`,
+      type: 'local',
+      trackId: track.id,
+      title: track.title,
+      mimeType: track.mimeType || '',
+    };
+  }
+
+  function currentMylistItem() {
+    if (state.playerMode === 'local' && state.currentLocalTrack) return mylistItemFromLocal(state.currentLocalTrack);
+    if (state.currentSong) return mylistItemFromSong(state.currentSong);
+    return null;
+  }
+
+  function findMylist(id) {
+    return mylists.find((l) => l.id === id) || null;
+  }
+
+  function createMylist(name) {
+    const trimmed = String(name || '').trim().slice(0, 40);
+    if (!trimmed) {
+      showToast('リスト名を入力してください。', 'error');
+      return null;
+    }
+    if (mylists.length >= MYLIST_MAX_LISTS) {
+      showToast(`リストは最大 ${MYLIST_MAX_LISTS} 個までです。`, 'error');
+      return null;
+    }
+    const now = new Date().toISOString();
+    const list = { id: newId('l'), name: uniqueListName(trimmed), createdAt: now, updatedAt: now, items: [] };
+    mylists.unshift(list);
+    saveMylists();
+    renderMylists();
+    return list;
+  }
+
+  function uniqueListName(name) {
+    if (!mylists.some((l) => l.name === name)) return name;
+    let n = 2;
+    while (mylists.some((l) => l.name === `${name} (${n})`)) n += 1;
+    return `${name} (${n})`;
+  }
+
+  function addItemToList(list, item) {
+    if (!list || !item) return false;
+    if (list.items.some((x) => x.key === item.key)) {
+      showToast(`「${list.name}」には既に入っています。`, 'info');
+      return false;
+    }
+    if (list.items.length >= MYLIST_MAX_ITEMS) {
+      showToast(`1つのリストは最大 ${MYLIST_MAX_ITEMS} 曲までです。`, 'error');
+      return false;
+    }
+    list.items.push({ ...item, addedAt: new Date().toISOString() });
+    list.updatedAt = new Date().toISOString();
+    saveMylists();
+    renderMylists();
+    return true;
+  }
+
+  function removeItemFromList(list, key) {
+    const before = list.items.length;
+    list.items = list.items.filter((x) => x.key !== key);
+    if (list.items.length !== before) {
+      list.updatedAt = new Date().toISOString();
+      saveMylists();
+      renderMylists();
+    }
+  }
+
+  /* ---- 追加先を選ぶ画面 ---- */
+  function openMylistPicker(item) {
+    if (!item) return;
+    pickerItem = item;
+    dom.mylistPickerSong.textContent = item.type === 'local' ? `📁 ${item.title}` : `🎬 ${item.title}`;
+    dom.mylistPickerNewName.value = '';
+    renderMylistPicker();
+    if (dom.mylistPicker.hidden) {
+      dom.mylistPicker.hidden = false;
+      pushBackLayer();
+    }
+  }
+
+  function closeMylistPicker(fromBack = false) {
+    if (dom.mylistPicker.hidden) return;
+    dom.mylistPicker.hidden = true;
+    pickerItem = null;
+    if (fromBack !== true) popBackLayer();
+  }
+
+  function renderMylistPicker() {
+    const box = dom.mylistPickerLists;
+    box.innerHTML = '';
+    if (!mylists.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-msg';
+      empty.textContent = 'リストはまだありません。下で名前を入れて作成してください。';
+      box.appendChild(empty);
+      return;
+    }
+    mylists.forEach((list) => {
+      const has = Boolean(pickerItem && list.items.some((x) => x.key === pickerItem.key));
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `mylist-picker-row${has ? ' checked' : ''}`;
+      const mark = document.createElement('span');
+      mark.className = 'mylist-check';
+      mark.textContent = has ? '✓' : '＋';
+      const name = document.createElement('span');
+      name.className = 'mylist-picker-name';
+      name.textContent = list.name;
+      const count = document.createElement('span');
+      count.className = 'count-badge';
+      count.textContent = String(list.items.length);
+      btn.append(mark, name, count);
+      btn.addEventListener('click', () => {
+        if (!pickerItem) return;
+        if (has) {
+          removeItemFromList(list, pickerItem.key);
+          showToast(`「${list.name}」から外しました。`, 'info');
+        } else if (addItemToList(list, pickerItem)) {
+          showToast(`「${list.name}」に追加しました。`, 'success');
+        }
+        renderMylistPicker();
+      });
+      box.appendChild(btn);
+    });
+  }
+
+  /* ---- 一覧・詳細 ---- */
+  function renderMylists() {
+    if (!dom.mylistIndexList) return;
+    dom.mylistCountBadge.textContent = String(mylists.length);
+    const list = mylistView ? findMylist(mylistView) : null;
+    if (mylistView && !list) mylistView = '';
+    dom.mylistIndexView.hidden = Boolean(list);
+    dom.mylistDetailView.hidden = !list;
+    if (list) renderMylistDetail(list);
+    else renderMylistIndex();
+    if (dom.mylistPicker && !dom.mylistPicker.hidden) renderMylistPicker();
+    updateQueueUI();
+  }
+
+  function renderMylistIndex() {
+    const box = dom.mylistIndexList;
+    box.innerHTML = '';
+    if (!mylists.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-msg';
+      empty.textContent = '「＋ 新しいリスト」で作成するか、各曲の「＋」ボタンから追加してください。';
+      box.appendChild(empty);
+      return;
+    }
+    mylists.forEach((list) => {
+      const item = document.createElement('div');
+      item.className = 'song-item mylist-row';
+      const thumb = document.createElement('div');
+      thumb.className = 'song-thumb mylist-thumb';
+      const firstYt = list.items.find((x) => x.type === 'yt');
+      if (firstYt) {
+        const img = document.createElement('img');
+        img.src = firstYt.thumbnail || getThumbnailUrl(firstYt.videoId);
+        img.alt = '';
+        img.loading = 'lazy';
+        thumb.appendChild(img);
+      } else {
+        thumb.textContent = '📃';
+      }
+      const info = document.createElement('div');
+      info.className = 'song-info';
+      const title = document.createElement('div');
+      title.className = 'song-title';
+      title.textContent = list.name;
+      const sub = document.createElement('div');
+      sub.className = 'song-sub';
+      sub.textContent = `${list.items.length} 曲`;
+      if (queue && queue.listId === list.id) {
+        const tag = document.createElement('span');
+        tag.className = 'history-tag lyrics-badge';
+        tag.textContent = '▶ 再生中';
+        sub.appendChild(tag);
+      }
+      info.append(title, sub);
+      const actions = document.createElement('div');
+      actions.className = 'song-item-actions';
+      const play = document.createElement('button');
+      play.type = 'button';
+      play.className = 'btn btn-xs btn-primary';
+      play.textContent = '▶';
+      play.title = '最初から再生';
+      play.disabled = !list.items.length;
+      play.addEventListener('click', (e) => {
+        e.stopPropagation();
+        startQueue(list.id, false);
+      });
+      actions.appendChild(play);
+      item.append(thumb, info, actions);
+      item.addEventListener('click', () => {
+        mylistView = list.id;
+        renderMylists();
+      });
+      box.appendChild(item);
+    });
+  }
+
+  function renderMylistDetail(list) {
+    dom.mylistDetailName.textContent = list.name;
+    dom.mylistDetailName.hidden = !dom.mylistRenameForm.hidden;
+    dom.mylistPlayBtn.disabled = !list.items.length;
+    dom.mylistShuffleBtn.disabled = list.items.length < 2;
+    dom.mylistAutoNextToggle.checked = isQueueAutoNext();
+    const box = dom.mylistItems;
+    box.innerHTML = '';
+    if (!list.items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-msg';
+      empty.textContent = '曲がありません。検索・お気に入り・履歴・ローカルの各曲の「＋」から追加できます。';
+      box.appendChild(empty);
+      return;
+    }
+    const localIds = new Set(state.localTracks.map((t) => t.id));
+    list.items.forEach((it, idx) => {
+      const row = document.createElement('div');
+      row.className = 'song-item';
+      const current = queue && queue.listId === list.id && queue.keys[queue.pos] === it.key;
+      if (current) row.classList.add('mylist-current');
+      let thumb;
+      if (it.type === 'yt') {
+        thumb = document.createElement('img');
+        thumb.className = 'song-thumb';
+        thumb.src = it.thumbnail || getThumbnailUrl(it.videoId);
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+      } else {
+        thumb = document.createElement('div');
+        thumb.className = 'song-thumb mylist-thumb';
+        thumb.textContent = (it.mimeType || '').startsWith('video/') ? '🎬' : '🎵';
+      }
+      const info = document.createElement('div');
+      info.className = 'song-info';
+      const title = document.createElement('div');
+      title.className = 'song-title';
+      title.textContent = `${idx + 1}. ${it.title}`;
+      const sub = document.createElement('div');
+      sub.className = 'song-sub';
+      const missing = it.type === 'local' && !localIds.has(it.trackId);
+      sub.textContent = it.type === 'local' ? (missing ? '📁 端末に音源がありません' : '📁 ローカル音源') : it.channelTitle || 'YouTube';
+      const badge = createLyricsBadge(it.key);
+      if (badge) sub.appendChild(badge);
+      info.append(title, sub);
+      const actions = document.createElement('div');
+      actions.className = 'song-item-actions';
+      const mk = (text, tip, fn, cls = 'btn-secondary') => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn btn-xs ${cls}`;
+        b.textContent = text;
+        b.title = tip;
+        b.addEventListener('click', fn);
+        actions.appendChild(b);
+        return b;
+      };
+      const play = mk('▶', 'ここから再生', () => startQueue(list.id, false, it.key), 'btn-primary');
+      play.disabled = missing;
+      mk('▲', '上へ', () => moveListItem(list, idx, -1)).disabled = idx === 0;
+      mk('▼', '下へ', () => moveListItem(list, idx, 1)).disabled = idx === list.items.length - 1;
+      mk('🗑', 'リストから外す', () => removeItemFromList(list, it.key), 'btn-danger-outline');
+      row.append(thumb, info, actions);
+      box.appendChild(row);
+    });
+  }
+
+  function moveListItem(list, idx, dir) {
+    const j = idx + dir;
+    if (j < 0 || j >= list.items.length) return;
+    const [x] = list.items.splice(idx, 1);
+    list.items.splice(j, 0, x);
+    list.updatedAt = new Date().toISOString();
+    saveMylists();
+    renderMylists();
+  }
+
+  /* ---- 連続再生（キュー） ---- */
+  function isQueueAutoNext() {
+    return localStorage.getItem(STORAGE_KEYS.QUEUE_AUTONEXT) !== '0';
+  }
+
+  function shuffled(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  function startQueue(listId, shuffle, startKey = '') {
+    const list = findMylist(listId);
+    if (!list || !list.items.length) return;
+    const localIds = new Set(state.localTracks.map((t) => t.id));
+    let keys = list.items.filter((x) => x.type !== 'local' || localIds.has(x.trackId)).map((x) => x.key);
+    if (!keys.length) {
+      showToast('再生できる曲がありません（ローカル音源が端末にありません）。', 'error');
+      return;
+    }
+    if (shuffle) {
+      keys = shuffled(keys);
+      if (startKey) keys = [startKey, ...keys.filter((k) => k !== startKey)];
+    }
+    const pos = startKey ? Math.max(0, keys.indexOf(startKey)) : 0;
+    queue = { listId, keys, pos, shuffle: Boolean(shuffle) };
+    playQueuePos(pos);
+  }
+
+  function playQueuePos(pos) {
+    if (!queue) return false;
+    const list = findMylist(queue.listId);
+    if (!list) {
+      clearQueue();
+      return false;
+    }
+    // 削除された曲・端末に無いローカル音源は飛ばす
+    const localIds = new Set(state.localTracks.map((t) => t.id));
+    for (let p = pos; p < queue.keys.length; p++) {
+      const it = list.items.find((x) => x.key === queue.keys[p]);
+      if (!it || (it.type === 'local' && !localIds.has(it.trackId))) continue;
+      queue.pos = p;
+      queueLoading = true;
+      try {
+        if (it.type === 'local') loadLocalTrack(it.trackId);
+        else loadSong(it);
+      } finally {
+        queueLoading = false;
+      }
+      renderMylists();
+      return true;
+    }
+    showToast(`「${list.name}」を最後まで再生しました。`, 'info');
+    clearQueue();
+    return false;
+  }
+
+  /** キューの次の曲（終了画面の候補用）。無ければ null */
+  function peekQueueNext() {
+    if (!queue) return null;
+    const list = findMylist(queue.listId);
+    if (!list) return null;
+    const localIds = new Set(state.localTracks.map((t) => t.id));
+    for (let p = queue.pos + 1; p < queue.keys.length; p++) {
+      const it = list.items.find((x) => x.key === queue.keys[p]);
+      if (it && (it.type !== 'local' || localIds.has(it.trackId))) return { item: it, pos: p, list };
+    }
+    return null;
+  }
+
+  function clearQueue() {
+    if (!queue) return;
+    queue = null;
+    renderMylists();
+  }
+
+  function updateQueueUI() {
+    if (!dom.queueBar) return;
+    const list = queue ? findMylist(queue.listId) : null;
+    dom.queueBar.hidden = !list;
+    if (!list) return;
+    dom.queueInfo.textContent = `📃 ${list.name} ${queue.pos + 1}/${queue.keys.length}${queue.shuffle ? ' 🔀' : ''}`;
+    dom.queuePrevBtn.disabled = queue.pos <= 0;
+    dom.queueNextBtn.disabled = !peekQueueNext();
+  }
+
+  /* ---- 書き出し / 取り込み ---- */
+  async function exportMylist(list) {
+    const prefs = loadLyricsPrefs();
+    const payload = {
+      app: 'GitKaraoke',
+      type: 'mylists',
+      version: 1,
+      lists: [
+        {
+          name: list.name,
+          items: list.items.map((it) => {
+            const p = prefs[it.key];
+            return p ? { ...it, lyrics: { id: p.id, offset: p.offset, trackName: p.trackName, artistName: p.artistName } } : it;
+          }),
+        },
+      ],
+    };
+    const text = JSON.stringify(payload);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`「${list.name}」をコピーしました。別の端末の「📥 取り込み」に貼り付けてください。`, 'success');
+    } catch {
+      // クリップボードが使えない場合は取り込み欄に表示して手動コピー
+      mylistView = '';
+      renderMylists();
+      dom.mylistImportBox.hidden = false;
+      dom.mylistImportText.value = text;
+      dom.mylistImportText.select();
+      showToast('自動コピーできなかったため、表示したテキストを手動でコピーしてください。', 'info');
+    }
+  }
+
+  function importMylists(text) {
+    let data;
+    try {
+      data = JSON.parse(String(text || '').trim());
+    } catch {
+      showToast('取り込めませんでした（「📤 書き出し」でコピーしたテキストを貼り付けてください）。', 'error');
+      return;
+    }
+    const lists = data && data.type === 'mylists' && Array.isArray(data.lists) ? data.lists : null;
+    if (!lists) {
+      showToast('マイリストのデータではありません。', 'error');
+      return;
+    }
+    let added = 0;
+    lists.forEach((l) => {
+      if (mylists.length >= MYLIST_MAX_LISTS) return;
+      const now = new Date().toISOString();
+      const items = (Array.isArray(l.items) ? l.items : [])
+        .filter((it) => it && (it.type === 'yt' ? /^[\w-]{11}$/.test(it.videoId || '') : it.type === 'local' && it.trackId))
+        .slice(0, MYLIST_MAX_ITEMS)
+        .map((it) => {
+          const key = it.type === 'yt' ? `yt:${it.videoId}` : `local:${it.trackId}`;
+          if (it.lyrics && it.lyrics.id && !getLyricsPref(key)) {
+            setLyricsPref(key, { ...it.lyrics, synced: true });
+          }
+          const clean = {
+            key,
+            type: it.type,
+            title: String(it.title || '').slice(0, 200),
+            addedAt: it.addedAt || now,
+          };
+          if (it.type === 'yt') {
+            clean.videoId = it.videoId;
+            clean.channelTitle = String(it.channelTitle || 'YouTube').slice(0, 200);
+            clean.thumbnail = getThumbnailUrl(it.videoId);
+          } else {
+            clean.trackId = String(it.trackId);
+            clean.mimeType = String(it.mimeType || '');
+          }
+          return clean;
+        });
+      mylists.unshift({ id: newId('l'), name: uniqueListName(String(l.name || '取り込んだリスト').slice(0, 40)), createdAt: now, updatedAt: now, items });
+      added += 1;
+    });
+    saveMylists();
+    dom.mylistImportText.value = '';
+    dom.mylistImportBox.hidden = true;
+    renderMylists();
+    showToast(`${added} 件のリストを取り込みました。`, 'success');
+  }
+
+  function initMylists() {
+    loadMylists();
+    dom.mylistNewBtn.addEventListener('click', () => {
+      dom.mylistNewForm.hidden = !dom.mylistNewForm.hidden;
+      if (!dom.mylistNewForm.hidden) dom.mylistNewName.focus();
+    });
+    dom.mylistNewForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (createMylist(dom.mylistNewName.value)) {
+        dom.mylistNewName.value = '';
+        dom.mylistNewForm.hidden = true;
+      }
+    });
+    dom.mylistImportToggleBtn.addEventListener('click', () => {
+      dom.mylistImportBox.hidden = !dom.mylistImportBox.hidden;
+    });
+    dom.mylistImportBtn.addEventListener('click', () => importMylists(dom.mylistImportText.value));
+    dom.mylistBackBtn.addEventListener('click', () => {
+      mylistView = '';
+      dom.mylistRenameForm.hidden = true;
+      renderMylists();
+    });
+    dom.mylistPlayBtn.addEventListener('click', () => startQueue(mylistView, false));
+    dom.mylistShuffleBtn.addEventListener('click', () => startQueue(mylistView, true));
+    dom.mylistAutoNextToggle.addEventListener('change', (e) => {
+      localStorage.setItem(STORAGE_KEYS.QUEUE_AUTONEXT, e.target.checked ? '1' : '0');
+    });
+    dom.mylistRenameBtn.addEventListener('click', () => {
+      const list = findMylist(mylistView);
+      if (!list) return;
+      dom.mylistRenameForm.hidden = !dom.mylistRenameForm.hidden;
+      dom.mylistDetailName.hidden = !dom.mylistRenameForm.hidden;
+      dom.mylistRenameInput.value = list.name;
+      if (!dom.mylistRenameForm.hidden) dom.mylistRenameInput.focus();
+    });
+    dom.mylistRenameForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const list = findMylist(mylistView);
+      const name = dom.mylistRenameInput.value.trim().slice(0, 40);
+      if (!list || !name) return;
+      list.name = name === list.name ? name : uniqueListName(name);
+      list.updatedAt = new Date().toISOString();
+      saveMylists();
+      dom.mylistRenameForm.hidden = true;
+      renderMylists();
+    });
+    dom.mylistExportBtn.addEventListener('click', () => {
+      const list = findMylist(mylistView);
+      if (list) exportMylist(list);
+    });
+    // 削除は 2 回押し（1回目で確認表示、4秒で元に戻る）
+    let delArmTimer = 0;
+    dom.mylistDeleteBtn.addEventListener('click', () => {
+      const list = findMylist(mylistView);
+      if (!list) return;
+      if (!dom.mylistDeleteBtn.classList.contains('armed')) {
+        dom.mylistDeleteBtn.classList.add('armed');
+        dom.mylistDeleteBtn.textContent = 'もう一度押すと削除';
+        clearTimeout(delArmTimer);
+        delArmTimer = setTimeout(() => {
+          dom.mylistDeleteBtn.classList.remove('armed');
+          dom.mylistDeleteBtn.textContent = '🗑 削除';
+        }, 4000);
+        return;
+      }
+      clearTimeout(delArmTimer);
+      dom.mylistDeleteBtn.classList.remove('armed');
+      dom.mylistDeleteBtn.textContent = '🗑 削除';
+      mylists = mylists.filter((l) => l.id !== list.id);
+      if (queue && queue.listId === list.id) queue = null;
+      saveMylists();
+      mylistView = '';
+      renderMylists();
+      showToast(`「${list.name}」を削除しました。`, 'info');
+    });
+    dom.mylistPickerClose.addEventListener('click', () => closeMylistPicker());
+    dom.mylistPicker.addEventListener('click', (e) => {
+      if (e.target === dom.mylistPicker) closeMylistPicker();
+    });
+    dom.mylistPickerNewForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const list = createMylist(dom.mylistPickerNewName.value);
+      if (list && pickerItem && addItemToList(list, pickerItem)) {
+        showToast(`「${list.name}」を作成して追加しました。`, 'success');
+      }
+      dom.mylistPickerNewName.value = '';
+      renderMylistPicker();
+    });
+    dom.addToMylistBtn.addEventListener('click', () => openMylistPicker(currentMylistItem()));
+    dom.queuePrevBtn.addEventListener('click', () => {
+      if (!queue) return;
+      // 前の再生可能な曲を探す
+      const list = findMylist(queue.listId);
+      const localIds = new Set(state.localTracks.map((t) => t.id));
+      for (let p = queue.pos - 1; p >= 0; p--) {
+        const it = list && list.items.find((x) => x.key === queue.keys[p]);
+        if (it && (it.type !== 'local' || localIds.has(it.trackId))) {
+          playQueuePos(p);
+          return;
+        }
+      }
+    });
+    dom.queueNextBtn.addEventListener('click', () => {
+      const next = peekQueueNext();
+      if (next) playQueuePos(next.pos);
+    });
+    dom.queueStopBtn.addEventListener('click', clearQueue);
+    renderMylists();
+  }
+
   function init() {
     document.body.classList.toggle('no-guide', !FEATURE_GUIDE);
     // ビルドバージョンをフッターに表示
@@ -6888,6 +7554,7 @@
     updateGasStatusUI();
     migrateLyricsPrefs();
     initStageFullscreen();
+    initMylists();
     updateMicUI(false);
     updateLatencyBadge();
     renderFavorites();
