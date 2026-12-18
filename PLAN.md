@@ -90,7 +90,8 @@
 ### 実装メモ（完了時）
 * `enterStageFullscreen` / `exitStageFullscreen` / `isStageFullscreen`。Fullscreen API が使えない・失敗した場合は自動で疑似全画面（`.pseudo-fullscreen`）にフォールバック。
 * 操作バー（`#fsControls`）は上部に配置（字幕は下部）。上端 44px の透明帯（`#fsHotzone`）・ローカル動画部分のタップ・バー操作で再表示し、3 秒で自動的に隠れる。
-* 全画面切替時に `resize` を発火して字幕の文字サイズ合わせと音程バーを再計算。ヘッドレス検証では疑似全画面で画面全体を覆い、字幕表示・ずれ調整・「戻る」/✕ での解除を確認。
+* 全画面切替時に `resize` を発火して字幕の文字サイズ合わせと音程バーを再計算。
+* （追加調整）字幕とジャケット表示は「実際に映る 16:9 の動画の範囲」（`width: min(100cqw, 177.78cqh)` の中央の箱）に配置し、文字サイズは動画幅基準の単位 `--vu = min(1cqw, 1.7778cqh)` で指定（カラオケ 4.4vu・シンプル 3.6/2.5vu、フチ取りは em）。通常表示・全画面・疑似全画面で動画に対する字幕の大きさ・位置が同じになる（全画面専用の文字サイズ指定は廃止）。ヘッドレス検証では疑似全画面で画面全体を覆い、字幕表示・ずれ調整・「戻る」/✕ での解除を確認。
 
 ### 実装仕様
 1. **全画面の開始/終了**: `wrapper.requestFullscreen()` → 無ければ `webkitRequestFullscreen()`。終了は `document.exitFullscreen()` / `webkitExitFullscreen()`。`fullscreenchange` / `webkitfullscreenchange` でボタン表示と `body.is-fullscreen` を切替。可能なら `screen.orientation.lock('landscape')`（失敗は無視）。

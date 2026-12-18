@@ -2609,25 +2609,6 @@ details.acc-mini .cloud-help {
   will-change: clip-path;
 }
 
-@media (max-width: 640px) {
-  .kara-base,
-  .kara-fill {
-    text-shadow: none;
-    -webkit-text-stroke: 0;
-  }
-
-  .kara-base {
-    text-shadow:
-      -1.5px -1.5px 0 #14123a, 1.5px -1.5px 0 #14123a, -1.5px 1.5px 0 #14123a, 1.5px 1.5px 0 #14123a,
-      0 2px 5px rgba(0, 0, 0, 0.7);
-  }
-
-  .kara-fill {
-    text-shadow:
-      -1.5px -1.5px 0 #fff, 1.5px -1.5px 0 #fff, -1.5px 1.5px 0 #fff, 1.5px 1.5px 0 #fff;
-  }
-}
-
 /* 音声のみの曲で字幕が出ている間は、ジャケット表示を上に寄せて重なりを避ける */
 .video-wrapper:has(.lyrics-overlay.karaoke:not([hidden])) .local-audio-poster {
   justify-content: flex-start;
@@ -2869,39 +2850,6 @@ body.is-fullscreen .video-wrapper.fs-active .fs-controls {
 
 .fs-spacer {
   flex: 1;
-}
-
-/* 全画面中は字幕を大きく */
-.video-wrapper:fullscreen .lyrics-overlay.karaoke {
-  font-size: clamp(1.4rem, 4.2vw, 3.4rem);
-  bottom: calc(5% + var(--safe-bottom));
-}
-
-.video-wrapper:-webkit-full-screen .lyrics-overlay.karaoke {
-  font-size: clamp(1.4rem, 4.2vw, 3.4rem);
-  bottom: calc(5% + var(--safe-bottom));
-}
-
-.video-wrapper.pseudo-fullscreen .lyrics-overlay.karaoke {
-  font-size: clamp(1.3rem, 4.6vw, 3.2rem);
-  bottom: calc(5% + var(--safe-bottom));
-}
-
-.video-wrapper:fullscreen .lyrics-overlay-current {
-  font-size: clamp(1.4rem, 4vw, 3rem);
-}
-
-.video-wrapper:-webkit-full-screen .lyrics-overlay-current {
-  font-size: clamp(1.4rem, 4vw, 3rem);
-}
-
-.video-wrapper.pseudo-fullscreen .lyrics-overlay-current {
-  font-size: clamp(1.3rem, 4.4vw, 2.8rem);
-}
-
-.video-wrapper:fullscreen .lyrics-overlay-next,
-.video-wrapper.pseudo-fullscreen .lyrics-overlay-next {
-  font-size: clamp(1rem, 2.8vw, 1.9rem);
 }
 
 @media (max-width: 640px) {
@@ -3255,4 +3203,89 @@ body.is-fullscreen .video-wrapper.fs-active .fs-controls {
 
 .end-actions .btn {
   padding: clamp(3px, 1.2cqh, 6px) 10px;
+}
+
+/* =========================================================================
+ * 字幕は「実際に映っている 16:9 の動画の範囲」を基準に配置・拡縮する
+ *   --vu = 動画の幅の 1%（枠が横長なら高さ基準、縦長なら幅基準）
+ *   → 通常表示・全画面・疑似全画面のどれでも、動画に対する字幕の大きさ・位置が同じになる
+ * ========================================================================= */
+.video-wrapper {
+  --vu: min(1cqw, 1.7778cqh);
+}
+
+.lyrics-overlay,
+.lyrics-overlay.karaoke {
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  width: min(100cqw, 177.78cqh);
+  height: min(100cqh, 56.25cqw);
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+/* シンプル: 中央寄せ・下から約6% */
+.lyrics-overlay {
+  align-items: center;
+  padding: 0 4% calc(var(--vu) * 3.4);
+}
+
+.lyrics-overlay-current {
+  font-size: max(10px, calc(var(--vu) * 3.6));
+}
+
+.lyrics-overlay-next {
+  font-size: max(9px, calc(var(--vu) * 2.5));
+  margin-top: calc(var(--vu) * 0.5);
+}
+
+/* カラオケ: 動画幅の 4.4% の文字、下から約4% */
+.lyrics-overlay.karaoke {
+  align-items: stretch;
+  padding: 0 3.5% calc(var(--vu) * 2.25);
+  gap: 0.35em;
+  font-size: max(11px, calc(var(--vu) * 4.4));
+}
+
+/* フチ取りも文字サイズに比例 */
+.kara-base {
+  text-shadow:
+    -0.06em -0.06em 0 #14123a, 0.06em -0.06em 0 #14123a, -0.06em 0.06em 0 #14123a, 0.06em 0.06em 0 #14123a,
+    0 -0.06em 0 #14123a, 0 0.06em 0 #14123a, -0.06em 0 0 #14123a, 0.06em 0 0 #14123a,
+    0 0.09em 0.25em rgba(0, 0, 0, 0.7);
+}
+
+.kara-fill {
+  text-shadow:
+    -0.06em -0.06em 0 #fff, 0.06em -0.06em 0 #fff, -0.06em 0.06em 0 #fff, 0.06em 0.06em 0 #fff,
+    0 -0.06em 0 #fff, 0 0.06em 0 #fff, -0.06em 0 0 #fff, 0.06em 0 0 #fff,
+    0 0 0.3em rgba(30, 91, 255, 0.65);
+}
+
+/* 音声のみの曲のジャケット表示も、動画と同じ 16:9 の範囲に収める（全画面でも見え方が同じ） */
+.local-audio-poster {
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: min(100cqw, 177.78cqh);
+  height: min(100cqh, 56.25cqw);
+  transform: translate(-50%, -50%);
+  gap: calc(var(--vu) * 1.6);
+  padding: calc(var(--vu) * 3);
+}
+
+.local-poster-disc {
+  font-size: max(24px, calc(var(--vu) * 9));
+}
+
+.local-poster-title {
+  font-size: max(12px, calc(var(--vu) * 3.2));
+}
+
+.local-poster-badge {
+  font-size: max(10px, calc(var(--vu) * 2));
 }
