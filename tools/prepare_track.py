@@ -10,7 +10,7 @@ GitKaraoke Studio - 楽曲事前準備ツール（PCローカル実行用・任�
 音源とお手本が一緒に取り込まれます（その後「☁️ アップロード」でドライブ共有も可能）。
 
 使い方:
-    pip install demucs librosa soundfile
+    pip install demucs librosa soundfile imageio-ffmpeg   # imageio-ffmpeg は m4a/mp4 等の読み込み用
     python tools/prepare_track.py "曲名.mp3"
     python tools/prepare_track.py "曲名.mp4" --out ./prepared --keep-vocals
     python tools/prepare_track.py "ボーカルのみ.wav" --pitch-only   # 分離済み音源から JSON のみ作成
@@ -38,6 +38,34 @@ DT = 0.04  # アプリ側 GUIDE_DT と同一（25fps）
 ANALYSIS_SR = 16000
 FMIN_HZ = 80.0
 FMAX_HZ = 1000.0
+VOICED_PROB_MIN = float(__import__("os").environ.get("GK_VOICED_PROB_MIN", "0.0"))  # pyin の有声確率の下限（重ねた声・ハモリでは確率が低く出るため既定は無効。音量ゲートで雑音を除外）
+
+
+NATIVE_AUDIO_EXTS = {".wav", ".flac", ".mp3", ".ogg"}
+
+
+def ensure_decodable(src: Path, work_dir: Path) -> Path:
+    """m4a / aac / mp4 / mov / webm などは ffmpeg で一時 WAV に変換する（demucs・librosa が直接読めないため）。"""
+    if src.suffix.lower() in NATIVE_AUDIO_EXTS:
+        return src
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        try:
+            import imageio_ffmpeg
+
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        except ImportError:
+            sys.exit(f"{src.suffix} の読み込みには ffmpeg が必要です: pip install imageio-ffmpeg")
+    dst = work_dir / f"{src.stem}.wav"
+    print(f"[0/3] {src.suffix} を WAV に変換中 (ffmpeg) ...")
+    try:
+        subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", str(src), "-vn", "-ac", "2", "-ar", "44100", str(dst)],
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"ffmpeg での変換に失敗しました (exit {exc.returncode})")
+    return dst
 
 
 def run_demucs(src: Path, work_dir: Path, model: str) -> tuple[Path, Path]:
@@ -95,7 +123,7 @@ def analyze_pitch(vocal_path: Path) -> dict:
     frames: list[float | None] = []
     for i in range(n):
         hz = f0[i]
-        if not voiced_flag[i] or hz is None or not np.isfinite(hz) or rms[i] < gate or voiced_prob[i] < 0.35:
+        if not voiced_flag[i] or hz is None or not np.isfinite(hz) or rms[i] < gate or voiced_prob[i] < VOICED_PROB_MIN:
             frames.append(None)
             continue
         midi = 69.0 + 12.0 * float(np.log2(hz / 440.0))
@@ -171,21 +199,25 @@ def main() -> None:
     off_path = out_dir / f"{name}_offvocal.mp3"
     voc_path = out_dir / f"{name}_vocals.mp3"
 
-    if args.pitch_only:
-        track = analyze_pitch(src)
-        track = add_transcription(track, src, args.beats_from, args.transcribe)
-    elif args.reuse and off_path.exists() and voc_path.exists():
-        print("[1/3] 分離済みの音源を再利用します")
-        track = analyze_pitch(voc_path)
-        track = add_transcription(track, voc_path, off_path, args.transcribe)
-    else:
-        with tempfile.TemporaryDirectory(prefix="gitkaraoke_") as tmp:
-            vocals, no_vocals = run_demucs(src, Path(tmp), args.model)
-            shutil.copyfile(no_vocals, off_path)
-            # 採譜のやり直し(--reuse)に備え、ボーカル音源は常に保存する
-            shutil.copyfile(vocals, voc_path)
-            track = analyze_pitch(vocals)
-            track = add_transcription(track, vocals, no_vocals, args.transcribe)
+    with tempfile.TemporaryDirectory(prefix="gitkaraoke_conv_") as conv_dir:
+        if args.pitch_only:
+            audio = ensure_decodable(src, Path(conv_dir))
+            beats_src = ensure_decodable(args.beats_from.resolve(), Path(conv_dir)) if args.beats_from else None
+            track = analyze_pitch(audio)
+            track = add_transcription(track, audio, beats_src, args.transcribe)
+        elif args.reuse and off_path.exists() and voc_path.exists():
+            print("[1/3] 分離済みの音源を再利用します")
+            track = analyze_pitch(voc_path)
+            track = add_transcription(track, voc_path, off_path, args.transcribe)
+        else:
+            audio = ensure_decodable(src, Path(conv_dir))
+            with tempfile.TemporaryDirectory(prefix="gitkaraoke_") as tmp:
+                vocals, no_vocals = run_demucs(audio, Path(tmp), args.model)
+                shutil.copyfile(no_vocals, off_path)
+                # 採譜のやり直し(--reuse)に備え、ボーカル音源は常に保存する
+                shutil.copyfile(vocals, voc_path)
+                track = analyze_pitch(vocals)
+                track = add_transcription(track, vocals, no_vocals, args.transcribe)
 
     json_path = out_dir / f"{name}.pitch.json"
     print("[3/3] 書き出し中 ...")
