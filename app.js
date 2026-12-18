@@ -23,8 +23,9 @@
   const PITCH_HISTORY_LEN = 220;
 
   const MEDIA_DB_NAME = 'gitkaraoke_media_db';
-  const MEDIA_DB_VERSION = 1;
+  const MEDIA_DB_VERSION = 2;
   const MEDIA_STORE_NAME = 'tracks';
+  const MEDIA_AUDIO_STORE_NAME = 'audio';
   // Phase 4: Guide pitch (お手本音程バー)
   const GUIDE_DT = 0.04; // 25fps
   const GUIDE_FUTURE_SEC = 2.5; // 先読み表示秒数
@@ -583,8 +584,11 @@
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
+  let mediaDbPromise = null;
+
   function openMediaDb() {
-    return new Promise((resolve, reject) => {
+    if (mediaDbPromise) return mediaDbPromise;
+    mediaDbPromise = new Promise((resolve, reject) => {
       if (!window.indexedDB) {
         reject(new Error('このブラウザは IndexedDB に対応していません'));
         return;
@@ -595,73 +599,176 @@
         if (!db.objectStoreNames.contains(MEDIA_STORE_NAME)) {
           db.createObjectStore(MEDIA_STORE_NAME, { keyPath: 'id' });
         }
+        // v2: 音源本体は別ストアに ArrayBuffer で保存（メタ更新時に音源を書き戻さないため）
+        if (!db.objectStoreNames.contains(MEDIA_AUDIO_STORE_NAME)) {
+          db.createObjectStore(MEDIA_AUDIO_STORE_NAME, { keyPath: 'id' });
+        }
       };
+      req.onblocked = () => {
+        showToast('別のタブでこのアプリが開いているため保存領域を更新できません。他のタブを閉じてください。', 'error');
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          mediaDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        mediaDbPromise = null;
+        reject(req.error || new Error('IndexedDB を開けませんでした'));
+      };
+    });
+    return mediaDbPromise;
+  }
+
+  function idbRequest(req) {
+    return new Promise((resolve, reject) => {
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error('IndexedDB を開けませんでした'));
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function idbTxDone(tx) {
+    return new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
   }
 
   async function dbGetAllTrackMetas() {
     const db = await openMediaDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
-      const store = tx.objectStore(MEDIA_STORE_NAME);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        const rows = Array.isArray(req.result) ? req.result : [];
-        const metas = rows
-          .map((r) => ({
-            id: r.id,
-            title: r.title,
-            mimeType: r.mimeType || 'audio/mpeg',
-            duration: Number(r.duration) || 0,
-            sizeBytes: r.blob ? r.blob.size : 0,
-            sourceType: r.sourceType || 'local',
-            driveFileId: r.driveFileId || '',
-            pitchJsonDriveId: r.pitchJsonDriveId || '',
-            cloudSyncedAt: r.cloudSyncedAt || '',
-            needsPitchSync: Boolean(
-              r.pitchTrack && (!r.pitchJsonDriveId || (r.pitchUploadedAt || '') !== (r.pitchAnalyzedAt || ''))
-            ),
-            hasPitchTrack: Boolean(r.pitchTrack),
-            createdAt: r.createdAt || '',
-          }))
-          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        resolve(metas);
-      };
-      req.onerror = () => reject(req.error);
-    });
+    const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
+    const rows = (await idbRequest(tx.objectStore(MEDIA_STORE_NAME).getAll())) || [];
+    return rows
+      .map((r) => ({
+        id: r.id,
+        title: r.title,
+        mimeType: r.mimeType || 'audio/mpeg',
+        duration: Number(r.duration) || 0,
+        sizeBytes: Number(r.sizeBytes) || (r.blob ? r.blob.size : 0),
+        sourceType: r.sourceType || 'local',
+        driveFileId: r.driveFileId || '',
+        pitchJsonDriveId: r.pitchJsonDriveId || '',
+        cloudSyncedAt: r.cloudSyncedAt || '',
+        needsPitchSync: Boolean(
+          r.pitchTrack && (!r.pitchJsonDriveId || (r.pitchUploadedAt || '') !== (r.pitchAnalyzedAt || ''))
+        ),
+        hasPitchTrack: Boolean(r.pitchTrack),
+        createdAt: r.createdAt || '',
+      }))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }
 
+  /** メタデータのみ（音源なし）。旧形式レコードの blob は返さない */
+  async function dbGetTrackMeta(id) {
+    const db = await openMediaDb();
+    const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
+    const rec = await idbRequest(tx.objectStore(MEDIA_STORE_NAME).get(id));
+    if (!rec) return null;
+    const meta = { ...rec };
+    delete meta.blob;
+    return meta;
+  }
+
+  /** メタデータ＋音源（ArrayBuffer から新しく作った Blob。IndexedDB 由来の Blob 参照は返さない） */
   async function dbGetTrackById(id) {
     const db = await openMediaDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
-      const req = tx.objectStore(MEDIA_STORE_NAME).get(id);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
-    });
+    const tx = db.transaction([MEDIA_STORE_NAME, MEDIA_AUDIO_STORE_NAME], 'readonly');
+    const [rec, audio] = await Promise.all([
+      idbRequest(tx.objectStore(MEDIA_STORE_NAME).get(id)),
+      idbRequest(tx.objectStore(MEDIA_AUDIO_STORE_NAME).get(id)),
+    ]);
+    if (!rec) return null;
+    const result = { ...rec };
+    if (audio && audio.data) {
+      result.blob = new Blob([audio.data], { type: audio.mimeType || rec.mimeType || '' });
+    } else if (rec.blob) {
+      // 旧形式(v1)の IndexedDB 内 Blob → 読めれば新しい Blob に複製し、次回保存時に audio ストアへ移行
+      try {
+        const buf = await rec.blob.arrayBuffer();
+        result.blob = new Blob([buf], { type: rec.blob.type || rec.mimeType || '' });
+        result.legacyAudioBuffer = buf;
+      } catch (err) {
+        console.warn('legacy blob unreadable:', err);
+        result.blob = null;
+        result.audioBroken = true;
+      }
+    } else {
+      result.blob = null;
+    }
+    return result;
   }
 
-  async function dbPutTrack(record) {
+  /**
+   * レコード保存。音源は options.audio（Blob）を渡した時、または未移行の旧形式レコードの時だけ書き込む。
+   * メタデータ更新（お手本・クラウド情報など）では音源を一切書き戻さない。
+   */
+  async function dbPutTrack(record, options = {}) {
+    const meta = { ...record };
+    const legacyBuf = meta.legacyAudioBuffer || null;
+    delete meta.blob;
+    delete meta.legacyAudioBuffer;
+    delete meta.audioBroken;
+
+    let audioData = null;
+    let audioMime = meta.mimeType || '';
+    if (options.audio) {
+      audioData = await options.audio.arrayBuffer();
+      audioMime = options.audio.type || audioMime;
+    } else {
+      const db0 = await openMediaDb();
+      const exists = await idbRequest(
+        db0.transaction(MEDIA_AUDIO_STORE_NAME, 'readonly').objectStore(MEDIA_AUDIO_STORE_NAME).count(meta.id)
+      );
+      if (!exists) {
+        if (legacyBuf) {
+          audioData = legacyBuf;
+        } else if (record.blob) {
+          audioData = await record.blob.arrayBuffer();
+          audioMime = record.blob.type || audioMime;
+        } else {
+          // 旧形式レコード: IndexedDB 内 Blob を読み出して audio ストアへ移行
+          const legacy = await dbGetLegacyBlobRef(meta.id);
+          if (legacy) {
+            try {
+              audioData = await legacy.arrayBuffer();
+              audioMime = legacy.type || audioMime;
+            } catch (err) {
+              console.warn('legacy blob migration failed (already broken):', err);
+            }
+          }
+        }
+      }
+    }
+    if (audioData) meta.sizeBytes = audioData.byteLength;
+
+    // ArrayBuffer の取得（非同期）を終えてからトランザクションを開始する
     const db = await openMediaDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
-      tx.objectStore(MEDIA_STORE_NAME).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    const tx = db.transaction([MEDIA_STORE_NAME, MEDIA_AUDIO_STORE_NAME], 'readwrite');
+    tx.objectStore(MEDIA_STORE_NAME).put(meta);
+    if (audioData) {
+      tx.objectStore(MEDIA_AUDIO_STORE_NAME).put({ id: meta.id, data: audioData, mimeType: audioMime });
+    }
+    await idbTxDone(tx);
+  }
+
+  async function dbGetLegacyBlobRef(id) {
+    const db = await openMediaDb();
+    const rec = await idbRequest(db.transaction(MEDIA_STORE_NAME, 'readonly').objectStore(MEDIA_STORE_NAME).get(id));
+    return rec && rec.blob ? rec.blob : null;
   }
 
   async function dbDeleteTrack(id) {
     const db = await openMediaDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
-      tx.objectStore(MEDIA_STORE_NAME).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    const tx = db.transaction([MEDIA_STORE_NAME, MEDIA_AUDIO_STORE_NAME], 'readwrite');
+    tx.objectStore(MEDIA_STORE_NAME).delete(id);
+    tx.objectStore(MEDIA_AUDIO_STORE_NAME).delete(id);
+    await idbTxDone(tx);
   }
+
 
   function probeMediaDuration(blob) {
     return new Promise((resolve) => {
@@ -687,7 +794,8 @@
 
   function ensureBgmAudioGraph() {
     if (state.bgmAudioCtx) {
-      if (state.bgmAudioCtx.state === 'suspended') {
+      // iOS ではオーディオセッション切替後などに 'interrupted' になることがあるため running 以外は再開
+      if (state.bgmAudioCtx.state !== 'running' && state.bgmAudioCtx.state !== 'closed') {
         state.bgmAudioCtx.resume().catch(() => {});
       }
       return state.bgmAudioCtx;
@@ -849,7 +957,7 @@
         pitchAnalyzedAt: importedPitch ? nowIso : '',
         createdAt: nowIso,
       };
-      await dbPutTrack(record);
+      await dbPutTrack(record, { audio: file });
       if (!firstSavedId) firstSavedId = id;
     }
 
@@ -864,8 +972,13 @@
   async function loadLocalTrack(trackId) {
     try {
       const record = await dbGetTrackById(trackId);
-      if (!record || !record.blob) {
-        showToast('音源データが見つかりませんでした。', 'error');
+      if (!record || !record.blob || record.blob.size === 0) {
+        showToast(
+          record && record.driveFileId
+            ? '端末の音源データが読み込めません。クラウドタブから再DLするか、ファイルを取り込み直してください。'
+            : '端末の音源データが読み込めません（破損の可能性）。この曲を削除してファイルを取り込み直してください。',
+          'error'
+        );
         return;
       }
 
@@ -923,8 +1036,8 @@
       updateMobileBgmNotice();
       updateNowPlayingUI();
 
-      if (state.bgmAudioCtx && state.bgmAudioCtx.state === 'suspended') {
-        await state.bgmAudioCtx.resume();
+      if (state.bgmAudioCtx && state.bgmAudioCtx.state !== 'running' && state.bgmAudioCtx.state !== 'closed') {
+        await state.bgmAudioCtx.resume().catch(() => {});
       }
       await dom.localMediaEl.play().catch((playErr) => {
         console.warn('Auto-play prevented:', playErr);
@@ -1141,7 +1254,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218b');
+        worker = new Worker('./pitchWorker.js?v=20261218c');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -1202,7 +1315,7 @@
       if (voiced === 0) throw new Error('有声音が検出されませんでした');
 
       // 解析中に削除された可能性もあるため最新レコードへ書き込み
-      const latest = await dbGetTrackById(trackId);
+      const latest = await dbGetTrackMeta(trackId);
       if (!latest) throw new Error('解析中に音源が削除されました');
       latest.pitchTrack = pitchTrack;
       latest.pitchAnalyzedAt = new Date().toISOString();
@@ -1750,7 +1863,7 @@
           { name: `${record.title}${guessFileExtension(record)}`, mimeType: record.mimeType, parents: [folderId] },
           (pct) => setCloudBusy(trackId, `⬆ 音源 ${pct}%`)
         );
-        record = (await dbGetTrackById(trackId)) || record;
+        record = (await dbGetTrackMeta(trackId)) || record;
         record.driveFileId = driveFileId;
         await dbPutTrack(record);
       }
@@ -1764,7 +1877,7 @@
           mimeType: 'application/json',
           parents: [folderId],
         });
-        record = (await dbGetTrackById(trackId)) || record;
+        record = (await dbGetTrackMeta(trackId)) || record;
         record.pitchJsonDriveId = pitchJsonDriveId;
         record.pitchUploadedAt = record.pitchAnalyzedAt || '';
         await dbPutTrack(record);
@@ -1788,7 +1901,7 @@
           updatedAt: nowIso,
         },
       });
-      record = (await dbGetTrackById(trackId)) || record;
+      record = (await dbGetTrackMeta(trackId)) || record;
       record.cloudSyncedAt = nowIso;
       await dbPutTrack(record);
 
@@ -1854,7 +1967,7 @@
         cloudSyncedAt: item.updatedAt || new Date().toISOString(),
         createdAt: (existing && existing.createdAt) || new Date().toISOString(),
       };
-      await dbPutTrack(record);
+      await dbPutTrack(record, reuseAudio ? {} : { audio: blob });
       await refreshLocalTracksList();
       showToast(`「${item.title}」を端末にキャッシュしました（次回からオフライン再生可）。`, 'success');
       if (autoplay) await loadLocalTrack(item.trackId);
@@ -1885,7 +1998,7 @@
       }
       await gasPost({ action: 'deleteLibraryTrack', trackId });
 
-      const local = await dbGetTrackById(trackId);
+      const local = await dbGetTrackMeta(trackId);
       if (local) {
         local.driveFileId = '';
         local.pitchJsonDriveId = '';
@@ -4152,6 +4265,15 @@
         dom.localSeekSlider.value = String(Math.round((cur / dur) * 1000));
       }
       dom.localTimeDisplay.textContent = `${formatMediaTime(cur)} / ${formatMediaTime(dur)}`;
+    });
+
+    dom.localMediaEl.addEventListener('error', () => {
+      if (state.playerMode !== 'local' || !state.currentLocalTrack || !dom.localMediaEl.getAttribute('src')) return;
+      const code = dom.localMediaEl.error ? dom.localMediaEl.error.code : 0;
+      showToast(
+        `音源を再生できません（エラー${code}）。データ破損の可能性があります。曲を削除して取り込み直すか、クラウドから再DLしてください。`,
+        'error'
+      );
     });
 
     // Guide pitch bar rendering hooks
