@@ -1067,7 +1067,7 @@
     }
 
     await refreshLocalTracksList();
-    const guideNote = guideCount > 0 ? `（お手本JSON ${guideCount}件を取込）` : '';
+    const guideNote = FEATURE_GUIDE && guideCount > 0 ? `（お手本JSON ${guideCount}件を取込）` : '';
     showToast(`${files.length}件の音源を端末(IndexedDB)に保存しました！${guideNote}`, 'success');
     if (firstSavedId && files.length === 1) {
       await loadLocalTrack(firstSavedId);
@@ -1283,8 +1283,10 @@
           uploadBtn.disabled = true;
           uploadBtn.title = 'Googleドライブとスプレッドシート Library に保存済みです';
         } else {
-          uploadBtn.textContent = track.cloudSyncedAt ? '☁️ お手本を同期' : '☁️ アップロード';
-          uploadBtn.title = '音源とお手本データをGoogleドライブへ保存し、スプレッドシート Library に登録します';
+          uploadBtn.textContent = FEATURE_GUIDE && track.cloudSyncedAt ? '☁️ お手本を同期' : '☁️ アップロード';
+          uploadBtn.title = FEATURE_GUIDE
+            ? '音源とお手本データをGoogleドライブへ保存し、スプレッドシート Library に登録します'
+            : '音源をGoogleドライブへ保存し、スプレッドシート Library に登録します';
           uploadBtn.addEventListener('click', () => uploadTrackToCloud(track.id));
         }
         actions.appendChild(uploadBtn);
@@ -1369,7 +1371,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218m');
+        worker = new Worker('./pitchWorker.js?v=20261218n');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -2233,7 +2235,7 @@
       }
 
       if (record.pitchTrack && (!record.pitchJsonDriveId || (record.pitchUploadedAt || '') !== (record.pitchAnalyzedAt || ''))) {
-        setCloudBusy(trackId, '⬆ お手本…');
+        setCloudBusy(trackId, FEATURE_GUIDE ? '⬆ お手本…' : '⬆ 仕上げ中…');
         const oldPitchId = record.pitchJsonDriveId;
         const jsonBlob = new Blob([JSON.stringify(record.pitchTrack)], { type: 'application/json' });
         const pitchJsonDriveId = await driveUploadBlob(jsonBlob, {
@@ -2299,14 +2301,14 @@
 
       let pitchTrack = existing && existing.pitchJsonDriveId === item.pitchJsonDriveId ? existing.pitchTrack || null : null;
       if (item.pitchJsonDriveId && !pitchTrack) {
-        setCloudBusy(trackId, '⬇ お手本…');
+        setCloudBusy(trackId, FEATURE_GUIDE ? '⬇ お手本…' : '⬇ 仕上げ中…');
         try {
           const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(item.pitchJsonDriveId)}?alt=media`);
           pitchTrack = normalizePitchTrack(await res.json());
           if (!pitchTrack) throw new Error('お手本JSONの形式が不正です');
         } catch (err) {
           console.warn('pitch json download failed:', err);
-          showToast(`お手本データを取得できませんでした（音源のみ保存します）: ${err.message}`, 'error');
+          if (FEATURE_GUIDE) showToast(`お手本データを取得できませんでした（音源のみ保存します）: ${err.message}`, 'error');
           pitchTrack = existing ? existing.pitchTrack || null : null;
         }
       }
@@ -2346,7 +2348,7 @@
   async function deleteLibraryTrack(trackId) {
     const item = state.libraryTracks.find((t) => t.trackId === trackId);
     if (!item || state.cloudBusy[trackId]) return;
-    if (!window.confirm(`「${item.title}」をクラウドライブラリから削除しますか？\nGoogleドライブ上の音源・お手本ファイルも削除されます（端末のキャッシュは残ります）。`)) {
+    if (!window.confirm(`「${item.title}」をクラウドライブラリから削除しますか？\nGoogleドライブ上の${FEATURE_GUIDE ? '音源・お手本ファイル' : '音源ファイル'}も削除されます（端末のキャッシュは残ります）。`)) {
       return;
     }
 
@@ -2453,8 +2455,9 @@
     state.libraryTracks.forEach((item) => {
       const cached = localById.get(item.trackId);
       const cachedAudio = Boolean(cached && cached.driveFileId === item.driveFileId);
+      // お手本機能を隠している間は「お手本更新」を出さない
       const pitchOutdated = Boolean(
-        cachedAudio && item.pitchJsonDriveId && cached.pitchJsonDriveId !== item.pitchJsonDriveId && !cached.needsPitchSync
+        FEATURE_GUIDE && cachedAudio && item.pitchJsonDriveId && cached.pitchJsonDriveId !== item.pitchJsonDriveId && !cached.needsPitchSync
       );
 
       const row = document.createElement('div');
