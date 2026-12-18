@@ -14,7 +14,8 @@
     MIXER: 'gitkaraoke_mixer_prefs',
     GUIDE_OFFSET: 'gitkaraoke_guide_offset_ms',
     GUIDE_AUTOFOLLOW: 'gitkaraoke_guide_autofollow',
-    LYRICS: 'gitkaraoke_lyrics_v1',
+    LYRICS: 'gitkaraoke_lyrics_v1', // 歌詞本文のキャッシュ（最大200曲）
+    LYRICS_PREFS: 'gitkaraoke_lyrics_prefs_v1', // 曲ごとの歌詞の選択（LRCLIB id）とずれ
     LYRICS_OVERLAY: 'gitkaraoke_lyrics_overlay',
     LYRICS_STYLE: 'gitkaraoke_lyrics_style',
     VOICE_STYLE: 'gitkaraoke_voice_style',
@@ -1243,6 +1244,8 @@
         cloudTag.textContent = '☁️ クラウド';
         subEl.appendChild(cloudTag);
       }
+      const lyricsBadge = createLyricsBadge(`local:${track.id}`);
+      if (lyricsBadge) subEl.appendChild(lyricsBadge);
 
       info.appendChild(titleEl);
       info.appendChild(subEl);
@@ -1377,7 +1380,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218q');
+        worker = new Worker('./pitchWorker.js?v=20261218r');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -3178,6 +3181,96 @@
     return lines.sort((a, b) => a.t - b.t);
   }
 
+  const LYRICS_CACHE_MAX = 200;
+  const LYRICS_PREFS_MAX = 2000;
+
+  /* ---- 曲ごとの歌詞設定（選んだ歌詞の LRCLIB id とずれ）。本文キャッシュが消えても id から再取得できる ---- */
+  function songKeyOf(entry) {
+    if (!entry) return '';
+    if (entry.type === 'local' || (entry.trackId && !entry.videoId)) return `local:${entry.trackId || entry.id}`;
+    return entry.videoId ? `yt:${entry.videoId}` : '';
+  }
+
+  function loadLyricsPrefs() {
+    return loadJson(STORAGE_KEYS.LYRICS_PREFS, {});
+  }
+
+  function getLyricsPref(key) {
+    if (!key) return null;
+    const p = loadLyricsPrefs()[key];
+    return p && p.id ? p : null;
+  }
+
+  let lyricsPrefsRenderTimer = 0;
+  function scheduleLyricsBadgeRefresh() {
+    clearTimeout(lyricsPrefsRenderTimer);
+    lyricsPrefsRenderTimer = setTimeout(() => {
+      renderFavorites();
+      renderHistory();
+      renderSearchResults();
+      if (typeof renderMylists === 'function') renderMylists();
+      if (typeof renderLocalTracks === 'function') renderLocalTracks();
+    }, 400);
+  }
+
+  /** pref=null で削除。fromGas=true のときは GAS へ送り返さない */
+  function setLyricsPref(key, pref, { fromGas = false } = {}) {
+    if (!key) return;
+    const prefs = loadLyricsPrefs();
+    if (pref) {
+      prefs[key] = {
+        id: pref.id,
+        offset: Math.round((Number(pref.offset) || 0) * 10) / 10,
+        synced: Boolean(pref.synced),
+        trackName: pref.trackName || '',
+        artistName: pref.artistName || '',
+        updatedAt: pref.updatedAt || new Date().toISOString(),
+      };
+    } else {
+      delete prefs[key];
+    }
+    const keys = Object.keys(prefs);
+    if (keys.length > LYRICS_PREFS_MAX) {
+      keys
+        .sort((a, b) => String(prefs[a].updatedAt).localeCompare(String(prefs[b].updatedAt)))
+        .slice(0, keys.length - LYRICS_PREFS_MAX)
+        .forEach((k) => delete prefs[k]);
+    }
+    saveJson(STORAGE_KEYS.LYRICS_PREFS, prefs);
+    scheduleLyricsBadgeRefresh();
+    if (!fromGas && typeof queueGasLyricsPref === 'function') queueGasLyricsPref(key);
+  }
+
+  /** 一覧の行に付ける「📝 歌詞 +2.0秒」バッジ */
+  function createLyricsBadge(key) {
+    const pref = getLyricsPref(key);
+    if (!pref) return null;
+    const tag = document.createElement('span');
+    tag.className = 'history-tag lyrics-badge';
+    tag.textContent = pref.offset ? `📝 歌詞 ${formatLyricsOffset(pref.offset)}` : '📝 歌詞';
+    tag.title = `${pref.trackName || ''}${pref.artistName ? ` / ${pref.artistName}` : ''}（次回もこの歌詞・ずれで表示）`;
+    return tag;
+  }
+
+  /** 旧版（本文キャッシュのみ）からの移行: キャッシュにある曲の選択・ずれを歌詞設定に登録 */
+  function migrateLyricsPrefs() {
+    if (localStorage.getItem(STORAGE_KEYS.LYRICS_PREFS) !== null) return;
+    const store = loadLyricsStore();
+    const prefs = {};
+    Object.entries(store).forEach(([key, e]) => {
+      if (!e || !e.id) return;
+      prefs[key] = {
+        id: e.id,
+        offset: Number(e.offset) || 0,
+        synced: Boolean(e.syncedLyrics),
+        trackName: e.trackName || '',
+        artistName: e.artistName || '',
+        updatedAt: e.savedAt || new Date().toISOString(),
+      };
+    });
+    saveJson(STORAGE_KEYS.LYRICS_PREFS, prefs);
+  }
+
   function loadLyricsStore() {
     return loadJson(STORAGE_KEYS.LYRICS, {});
   }
@@ -3187,10 +3280,10 @@
     const store = loadLyricsStore();
     store[key] = { ...entry, savedAt: new Date().toISOString() };
     const keys = Object.keys(store);
-    if (keys.length > 60) {
+    if (keys.length > LYRICS_CACHE_MAX) {
       keys
         .sort((a, b) => String(store[a].savedAt).localeCompare(String(store[b].savedAt)))
-        .slice(0, keys.length - 60)
+        .slice(0, keys.length - LYRICS_CACHE_MAX)
         .forEach((k) => delete store[k]);
     }
     try {
@@ -3330,14 +3423,24 @@
     if (state.lyrics.synced && !state.lyrics.synced.length) state.lyrics.synced = null;
     state.lyricsOffset = Number(offset) || 0;
     state.lyricsIndex = -2;
-    if (persist) persistCurrentLyrics();
+    if (persist) persistCurrentLyrics(persist === 'cacheOnly');
     renderLyricsView();
   }
 
-  function persistCurrentLyrics() {
+  function persistCurrentLyrics(cacheOnly = false) {
     const L = state.lyrics;
     if (!L) return;
-    saveLyricsForSong(getCurrentSongKey(), {
+    const key = getCurrentSongKey();
+    if (!cacheOnly) {
+      setLyricsPref(key, {
+        id: L.id,
+        offset: state.lyricsOffset,
+        synced: Boolean(L.synced),
+        trackName: L.trackName,
+        artistName: L.artistName,
+      });
+    }
+    saveLyricsForSong(key, {
       id: L.id,
       trackName: L.trackName,
       artistName: L.artistName,
@@ -3734,12 +3837,43 @@
     dom.lyricsSearchForm.hidden = true;
     dom.lyricsQueryTitle.value = '';
     dom.lyricsQueryArtist.value = '';
-    const saved = loadLyricsStore()[getCurrentSongKey()];
-    if (saved) {
-      selectLyrics(saved, saved.offset || 0, false);
-    } else {
-      clearLyricsView();
+    const key = getCurrentSongKey();
+    const saved = loadLyricsStore()[key];
+    const pref = getLyricsPref(key);
+    const announce = (off) =>
+      showToast(`保存済みの歌詞を適用しました（ずれ ${formatLyricsOffset(Number(off) || 0)}）`, 'info');
+    if (saved && (!pref || pref.id === saved.id)) {
+      const off = pref ? pref.offset : saved.offset || 0;
+      selectLyrics(saved, off, false);
+      state.lyricsOffset = Number(off) || 0;
+      updateLyricsOffsetUI(true);
+      announce(off);
+      return;
     }
+    if (pref) {
+      // 本文キャッシュが無い（別端末から同期・キャッシュ溢れ）→ LRCLIB から id で再取得
+      clearLyricsView('保存済みの歌詞を読み込んでいます…');
+      fetchLyricsById(pref.id)
+        .then((r) => {
+          if (getCurrentSongKey() !== key) return; // 途中で曲が変わった
+          selectLyrics(r, pref.offset, 'cacheOnly');
+          announce(pref.offset);
+        })
+        .catch((err) => {
+          if (getCurrentSongKey() !== key) return;
+          clearLyricsView(`保存済みの歌詞を取得できませんでした（${err.message}）。「🔍 歌詞を検索」から選び直してください。`);
+        });
+      return;
+    }
+    clearLyricsView();
+  }
+
+  async function fetchLyricsById(id) {
+    const res = await fetch(`${LRCLIB_API}/get/${encodeURIComponent(id)}`);
+    if (!res.ok) throw new Error(`LRCLIB ${res.status}`);
+    const r = await res.json();
+    if (!r || !r.id) throw new Error('歌詞データが不正です');
+    return r;
   }
 
   function bindLyricsEvents() {
@@ -3754,9 +3888,11 @@
       }
     });
     dom.lyricsClearBtn.addEventListener('click', () => {
+      const key = getCurrentSongKey();
       const store = loadLyricsStore();
-      delete store[getCurrentSongKey()];
+      delete store[key];
       saveJson(STORAGE_KEYS.LYRICS, store);
+      setLyricsPref(key, null);
       clearLyricsView();
     });
     dom.lyricsMeta.addEventListener('click', (e) => {
@@ -5597,6 +5733,9 @@
     subEl.className = 'song-sub';
     subEl.textContent = options.subText || song.channelTitle || 'YouTube';
 
+    const lyricsBadge = createLyricsBadge(songKeyOf(song));
+    if (lyricsBadge) subEl.appendChild(lyricsBadge);
+
     info.appendChild(titleEl);
     info.appendChild(subEl);
 
@@ -5607,7 +5746,7 @@
     playButton.type = 'button';
     playButton.className = 'btn btn-xs btn-primary';
     playButton.textContent = '▶ 歌う';
-    playButton.addEventListener('click', () => loadSong(song));
+    playButton.addEventListener('click', () => (options.onPlay ? options.onPlay(song) : loadSong(song)));
     actions.appendChild(playButton);
 
     if (options.showFavoriteToggle) {
@@ -6613,6 +6752,7 @@
     updateMobileBgmNotice();
     updateQuotaUI();
     updateGasStatusUI();
+    migrateLyricsPrefs();
     updateMicUI(false);
     updateLatencyBadge();
     renderFavorites();

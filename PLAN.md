@@ -41,11 +41,16 @@
 * 課題: ① 履歴の一覧に歌詞が紐付いていることが見えない ② 60 曲を超えると、履歴に残っている曲でも歌詞設定が消える ③ 別端末・ホーム画面アプリ（iOS は Safari と保存領域が別）に引き継がれない。
 
 ### 進捗チェックリスト
-- [ ] 8-1. 歌詞の参照（`lyrics: { id, offset, synced }`）を端末履歴・お気に入り・マイリスト項目に保存し、一覧にバッジ表示
-- [ ] 8-2. 歌詞ストアの容量見直し（参照されている曲は削除しない）と、本文が無い場合の LRCLIB ID による再取得
+- [x] 8-1. 歌詞の参照（LRCLIB id・ずれ）を曲キーごとに保存し、履歴・お気に入り・検索結果・ローカル音源（・マイリスト）の一覧にバッジ表示
+- [x] 8-2. 歌詞ストアの容量見直しと、本文が無い場合の LRCLIB ID による再取得
 - [ ] 8-3. （任意・GAS 再デプロイが必要）スプレッドシートに `LyricsPrefs` シートを追加し端末間で同期
 
-### 実装仕様
+### 実装メモ（8-1/8-2 完了時）
+* 各一覧の項目に参照を書き込む代わりに、**曲キー（`yt:<videoId>` / `local:<trackId>`）ごとの歌詞設定表** `gitkaraoke_lyrics_prefs_v1`（`{ id, offset, synced, trackName, artistName, updatedAt }`、最大 2000 曲）を新設。履歴・お気に入り・マイリストは曲キーで参照するだけなので、重複も同期漏れも無い（`setLyricsPref` / `getLyricsPref` / `createLyricsBadge`）。
+* 本文キャッシュ `gitkaraoke_lyrics_v1` は最大 200 曲。消えても設定表の id から `GET /api/get/{id}` で取り直す（`fetchLyricsById`、取得中に曲が変わったら破棄）。
+* 初回起動時に旧キャッシュから設定表を作成（`migrateLyricsPrefs`）。ずれの変更で一覧のバッジは 400ms デバウンスで再描画。
+
+### 実装仕様（当初案）
 1. **参照データ**: `{ id: <LRCLIB id>, offset: <秒, 0.1 刻み>, synced: <bool>, trackName, artistName }`。
    * `selectLyrics()` / `setLyricsOffset()` / 「解除」時に `syncLyricsRefToEntries(songKey)` を呼び、同じ曲（`videoId` または `trackId`）の端末履歴・お気に入り・マイリスト項目の `lyrics` を更新（解除時は削除）して保存。
    * 履歴の自動記録（`recordLocalHistory`）時は、ストアに保存済みの参照があれば引き継ぐ。
