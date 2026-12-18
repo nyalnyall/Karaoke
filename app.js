@@ -294,6 +294,10 @@
     lyricsOffsetInput: document.getElementById('lyricsOffsetInput'),
     videoWrapper: document.querySelector('.video-wrapper'),
     mylistCountBadge: document.getElementById('mylistCountBadge'),
+    endScreen: document.getElementById('endScreen'),
+    endCards: document.getElementById('endCards'),
+    endReplayBtn: document.getElementById('endReplayBtn'),
+    endCloseBtn: document.getElementById('endCloseBtn'),
     mylistIndexView: document.getElementById('mylistIndexView'),
     mylistDetailView: document.getElementById('mylistDetailView'),
     mylistIndexList: document.getElementById('mylistIndexList'),
@@ -620,6 +624,11 @@
 
   function handlePlayerStateChange(event) {
     if (!state.ytPlayer || !state.currentSong) return;
+    if (event.data === YT.PlayerState.ENDED && state.playerMode !== 'local') {
+      showEndScreen();
+    } else if (event.data === YT.PlayerState.PLAYING) {
+      hideEndScreen();
+    }
 
     if (event.data === YT.PlayerState.PLAYING || event.data === YT.PlayerState.CUED) {
       if (typeof state.ytPlayer.getVideoData === 'function') {
@@ -662,6 +671,8 @@
   function loadSong(song) {
     if (!song || !song.videoId) return;
     if (!queueLoading) clearQueue();
+    hideEndScreen();
+    sessionPlayed.add(`yt:${song.videoId}`);
 
     state.playerMode = 'youtube';
     state.currentLocalTrack = null;
@@ -1136,6 +1147,8 @@
 
   async function loadLocalTrack(trackId) {
     if (!queueLoading) clearQueue();
+    hideEndScreen();
+    sessionPlayed.add(`local:${trackId}`);
     try {
       const record = await dbGetTrackById(trackId);
       if (!record || !record.blob || record.blob.size === 0) {
@@ -1443,7 +1456,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218t');
+        worker = new Worker('./pitchWorker.js?v=20261218u');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -7503,6 +7516,142 @@
     renderMylists();
   }
 
+  /* =========================================================================
+   * 再生終了後の画面（Phase 11）: もう一度 / 次の曲の候補 2 件 / マイリストは自動で次へ
+   * ========================================================================= */
+  const END_AUTONEXT_SEC = 10;
+  const sessionPlayed = new Set(); // このセッションで再生した曲キー（候補で後回しにする）
+  const endState = { timer: 0, remain: 0 };
+
+  function currentSongKey() {
+    return getCurrentSongKey();
+  }
+
+  /** 候補: マイリスト再生中は「リストの次」→ 履歴（新しい順・今回未再生を優先）→ お気に入り */
+  function buildEndCandidates() {
+    const out = [];
+    const used = new Set([currentSongKey()]);
+    const next = peekQueueNext();
+    if (next) {
+      out.push({ item: next.item, label: `次: ${next.list.name}`, queuePos: next.pos });
+      used.add(next.item.key);
+    }
+    const pool = [];
+    state.localHistory.forEach((e) => e && e.videoId && pool.push(mylistItemFromSong(e)));
+    state.favorites.forEach((e) => e && e.videoId && pool.push(mylistItemFromSong(e)));
+    const fresh = pool.filter((x) => !sessionPlayed.has(x.key));
+    const played = pool.filter((x) => sessionPlayed.has(x.key));
+    for (const it of [...fresh, ...played]) {
+      if (out.length >= 2) break;
+      if (used.has(it.key)) continue;
+      used.add(it.key);
+      out.push({ item: it, label: '履歴から', queuePos: null });
+    }
+    return out;
+  }
+
+  function playEndCandidate(c) {
+    hideEndScreen();
+    if (c.queuePos !== null && c.queuePos !== undefined && queue) {
+      playQueuePos(c.queuePos);
+    } else if (c.item.type === 'local') {
+      loadLocalTrack(c.item.trackId);
+    } else {
+      loadSong(c.item);
+    }
+  }
+
+  function isRecording() {
+    return Boolean(state.recorder && state.recorder.state === 'recording');
+  }
+
+  function showEndScreen() {
+    if (!dom.endScreen) return;
+    stopEndCountdown();
+    const cands = buildEndCandidates();
+    dom.endCards.innerHTML = '';
+    cands.forEach((c, i) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'end-card';
+      const thumb = document.createElement('div');
+      thumb.className = 'end-thumb';
+      if (c.item.type === 'yt') {
+        const img = document.createElement('img');
+        img.src = c.item.thumbnail || getThumbnailUrl(c.item.videoId);
+        img.alt = '';
+        thumb.appendChild(img);
+      } else {
+        thumb.textContent = '🎵';
+      }
+      const label = document.createElement('span');
+      label.className = 'end-label';
+      label.textContent = c.label;
+      thumb.appendChild(label);
+      const title = document.createElement('span');
+      title.className = 'end-card-title';
+      title.textContent = c.item.title;
+      card.append(thumb, title);
+      if (i === 0) card.dataset.first = '1';
+      card.addEventListener('click', () => playEndCandidate(c));
+      dom.endCards.appendChild(card);
+    });
+    if (!cands.length) {
+      const msg = document.createElement('div');
+      msg.className = 'end-empty';
+      msg.textContent = '履歴やマイリストの曲がここに表示されます';
+      dom.endCards.appendChild(msg);
+    }
+    dom.endScreen.hidden = false;
+    // マイリスト再生中は自動で次へ（録音中は自動では進まない）
+    if (cands[0] && cands[0].queuePos !== null && isQueueAutoNext() && !isRecording()) {
+      startEndCountdown(cands[0]);
+    }
+  }
+
+  function startEndCountdown(c) {
+    const card = dom.endCards.querySelector('[data-first="1"]');
+    const badge = document.createElement('span');
+    badge.className = 'end-countdown';
+    if (card) card.querySelector('.end-thumb').appendChild(badge);
+    endState.remain = END_AUTONEXT_SEC;
+    const tick = () => {
+      badge.textContent = `${endState.remain}秒後に再生`;
+      if (endState.remain <= 0) {
+        stopEndCountdown();
+        playEndCandidate(c);
+        return;
+      }
+      endState.remain -= 1;
+      endState.timer = setTimeout(tick, 1000);
+    };
+    tick();
+  }
+
+  function stopEndCountdown() {
+    clearTimeout(endState.timer);
+    endState.timer = 0;
+    if (dom.endCards) dom.endCards.querySelectorAll('.end-countdown').forEach((b) => b.remove());
+  }
+
+  function hideEndScreen() {
+    stopEndCountdown();
+    if (dom.endScreen) dom.endScreen.hidden = true;
+  }
+
+  function initEndScreen() {
+    if (!dom.endScreen) return;
+    dom.endReplayBtn.addEventListener('click', () => {
+      hideEndScreen();
+      dom.rewindBtn.click();
+    });
+    dom.endCloseBtn.addEventListener('click', hideEndScreen);
+    dom.localMediaEl.addEventListener('ended', () => {
+      if (state.playerMode === 'local') showEndScreen();
+    });
+    dom.localMediaEl.addEventListener('play', hideEndScreen);
+  }
+
   function init() {
     document.body.classList.toggle('no-guide', !FEATURE_GUIDE);
     // ビルドバージョンをフッターに表示
@@ -7555,6 +7704,7 @@
     migrateLyricsPrefs();
     initStageFullscreen();
     initMylists();
+    initEndScreen();
     updateMicUI(false);
     updateLatencyBadge();
     renderFavorites();

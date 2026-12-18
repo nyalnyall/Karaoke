@@ -12,14 +12,14 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="GitKaraoke" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218t" />
+  <meta name="build-version" content="20261218u" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218t" />
+  <link rel="stylesheet" href="./styles.css?v=20261218u" />
 </head>
 <body>
   <div class="app-shell">
@@ -99,6 +99,17 @@
               <span class="fs-spacer"></span>
               <button id="fsMicBtn" type="button" class="fs-btn" title="マイクのON/OFF">🎙️</button>
               <button id="fsExitBtn" type="button" class="fs-btn fs-exit" title="全画面を終了">✕</button>
+            </div>
+            <!-- 再生終了後の画面（もう一度 / 次の曲の候補） -->
+            <div id="endScreen" class="end-screen" hidden>
+              <div class="end-inner">
+                <div class="end-title">🎉 おつかれさまでした！ 次の曲は？</div>
+                <div id="endCards" class="end-cards"></div>
+                <div class="end-actions">
+                  <button id="endReplayBtn" type="button" class="btn btn-secondary btn-xs">🔁 もう一度歌う</button>
+                  <button id="endCloseBtn" type="button" class="btn btn-outline btn-xs">✕ 閉じる</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -811,6 +822,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218t"></script>
+  <script src="./app.js?v=20261218u"></script>
 </body>
 </html>

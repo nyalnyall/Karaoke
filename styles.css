@@ -3087,3 +3087,172 @@ body.is-fullscreen .video-wrapper.fs-active .fs-controls {
 .queue-bar .btn-xs {
   padding: 3px 7px;
 }
+
+/* =========================================================================
+ * 再生終了後の画面（Phase 11）
+ * ========================================================================= */
+.end-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  padding: 4%;
+  background: radial-gradient(circle at center, rgba(15, 20, 40, 0.92), rgba(3, 5, 10, 0.96));
+  animation: endFadeIn 0.35s ease;
+}
+
+@keyframes endFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.end-inner {
+  width: 100%;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(8px, 2.5vh, 18px);
+}
+
+.end-title {
+  font-weight: 800;
+  font-size: clamp(0.9rem, 2.6vw, 1.4rem);
+  text-align: center;
+}
+
+.end-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, 2vw, 18px);
+  width: 100%;
+}
+
+.end-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.end-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: linear-gradient(135deg, #1e293b, #0f172a);
+  display: grid;
+  place-items: center;
+  font-size: 2rem;
+  border: 2px solid transparent;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.end-card:hover .end-thumb,
+.end-card:focus-visible .end-thumb {
+  border-color: var(--cyan);
+  transform: translateY(-2px);
+}
+
+.end-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.end-label {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  max-width: calc(100% - 12px);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  font-size: clamp(0.62rem, 1.6vw, 0.76rem);
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.end-countdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 4px 8px;
+  background: linear-gradient(90deg, rgba(0, 229, 255, 0.9), rgba(139, 92, 246, 0.9));
+  color: #fff;
+  font-size: clamp(0.66rem, 1.8vw, 0.82rem);
+  font-weight: 800;
+  text-align: center;
+}
+
+.end-card-title {
+  font-size: clamp(0.72rem, 2vw, 0.9rem);
+  font-weight: 600;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.end-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.end-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+}
+
+/* 小さい動画枠（スマホ縦）では文字を省略して詰める */
+@media (max-width: 640px) {
+  .end-title {
+    font-size: 0.82rem;
+  }
+
+  .end-card-title {
+    -webkit-line-clamp: 1;
+  }
+}
+
+/* 終了画面は動画枠の大きさに合わせる（コンテナクエリ単位） */
+.video-wrapper {
+  container-type: size;
+}
+
+.end-inner {
+  max-width: min(720px, 150cqh);
+  gap: clamp(4px, 3cqh, 18px);
+}
+
+.end-title {
+  font-size: clamp(0.78rem, 5cqh, 1.4rem);
+}
+
+.end-card-title {
+  font-size: clamp(0.66rem, 4cqh, 0.9rem);
+}
+
+.end-actions .btn {
+  padding: clamp(3px, 1.2cqh, 6px) 10px;
+}
