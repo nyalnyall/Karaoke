@@ -449,6 +449,228 @@ input {
   outline: 1px solid rgba(255, 46, 147, 0.5);
 }
 
+/* お手本機能のマスク（FEATURE_GUIDE=false のとき body に .no-guide） */
+.no-guide .guide-only,
+.no-guide #guideSyncRow,
+.no-guide #noteEditBar,
+.no-guide #guideScoreBadge {
+  display: none !important;
+}
+
+/* Lyrics */
+.lyrics-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lyrics-toggle {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lyrics-search-form {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.lyrics-search-form .text-input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.lyrics-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 210px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.lyrics-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-primary);
+  font-size: 0.8rem;
+}
+
+.lyrics-result:hover,
+.lyrics-result.active {
+  border-color: var(--cyan);
+}
+
+.lyrics-result-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lyrics-result-sub {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.lyrics-tag {
+  font-size: 0.66rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  color: var(--cyan);
+  border: 1px solid rgba(0, 229, 255, 0.35);
+}
+
+.lyrics-tag.plain {
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+}
+
+.lyrics-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.lyrics-source-info {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lyrics-sync-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lyrics-offset-value {
+  min-width: 52px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.lyrics-view {
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: #070a12;
+  border: 1px solid var(--border-subtle);
+  scroll-behavior: smooth;
+}
+
+.lyrics-plain {
+  white-space: pre-wrap;
+  line-height: 1.9;
+  font-size: 0.92rem;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.lyrics-line {
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  line-height: 1.7;
+  font-size: 0.95rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+}
+
+.lyrics-line:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.lyrics-line.past {
+  color: #64748b;
+}
+
+.lyrics-line.current {
+  color: #fff;
+  font-weight: 700;
+  background: linear-gradient(90deg, rgba(0, 229, 255, 0.16), rgba(255, 46, 147, 0.12));
+  text-shadow: 0 0 10px rgba(0, 229, 255, 0.45);
+  transform: scale(1.02);
+  transform-origin: left center;
+}
+
+.lyrics-credit {
+  margin: 6px 0 0;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.lyrics-credit a {
+  color: inherit;
+}
+
+.lyrics-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 6%;
+  padding: 0 4%;
+  text-align: center;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.lyrics-overlay[hidden] {
+  display: none;
+}
+
+.lyrics-overlay-current,
+.lyrics-overlay-next {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.45);
+  font-weight: 800;
+  line-height: 1.35;
+  text-shadow: 0 0 6px rgba(0, 0, 0, 0.9), 0 0 14px rgba(0, 229, 255, 0.6);
+}
+
+.lyrics-overlay-current {
+  color: #fff;
+  font-size: clamp(0.95rem, 3.2vw, 1.6rem);
+}
+
+.lyrics-overlay-next {
+  margin-top: 4px;
+  color: #cbd5e1;
+  font-size: clamp(0.75rem, 2.2vw, 1.05rem);
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.lyrics-overlay-next:empty,
+.lyrics-overlay-current:empty {
+  display: none;
+}
+
 .cloud-help {
   font-size: 0.76rem;
   color: var(--text-secondary);
@@ -1559,4 +1781,9 @@ input {
   background: linear-gradient(135deg, rgba(0,229,255,0.18), rgba(139,92,246,0.22));
   border-color: var(--cyan);
   color: #fff;
+}
+
+/* hidden 属性を display 指定より優先（flex 等のクラスで上書きされないように） */
+[hidden] {
+  display: none !important;
 }

@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218g" />
+  <meta name="build-version" content="20261218h" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218g" />
+  <link rel="stylesheet" href="./styles.css?v=20261218h" />
 </head>
 <body>
   <div class="app-shell">
@@ -68,6 +68,10 @@
                 <div id="localPosterTitle" class="local-poster-title">ローカル音源</div>
                 <div id="localPosterBadge" class="local-poster-badge">原曲</div>
               </div>
+            </div>
+            <div id="lyricsOverlay" class="lyrics-overlay" hidden aria-live="off">
+              <div id="lyricsOverlayCurrent" class="lyrics-overlay-current"></div>
+              <div id="lyricsOverlayNext" class="lyrics-overlay-next"></div>
             </div>
           </div>
 
@@ -128,6 +132,39 @@
           </div>
         </div>
 
+        <!-- Lyrics Card -->
+        <div class="card lyrics-card">
+          <div class="card-header">
+            <h2 class="card-title">📝 歌詞</h2>
+            <div class="lyrics-header-actions">
+              <label class="lyrics-toggle" title="時間情報つき歌詞のとき、動画/再生画面の下部に今の行を字幕のように表示します">
+                <input id="lyricsOverlayToggle" type="checkbox" checked /> 🎬 動画に重ねる
+              </label>
+              <button id="lyricsSearchBtn" type="button" class="btn btn-xs btn-primary">🔍 歌詞を検索</button>
+            </div>
+          </div>
+          <form id="lyricsSearchForm" class="lyrics-search-form" hidden>
+            <input id="lyricsQueryTitle" type="text" class="text-input" placeholder="曲名" autocomplete="off" />
+            <input id="lyricsQueryArtist" type="text" class="text-input" placeholder="アーティスト（任意）" autocomplete="off" />
+            <button type="submit" class="btn btn-xs btn-primary">検索</button>
+          </form>
+          <div id="lyricsResults" class="lyrics-results" hidden></div>
+          <div id="lyricsMeta" class="lyrics-meta" hidden>
+            <span id="lyricsSourceInfo" class="lyrics-source-info"></span>
+            <span id="lyricsSyncControls" class="lyrics-sync-controls">
+              <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="-0.5" title="歌詞を早める">−0.5秒</button>
+              <span id="lyricsOffsetValue" class="lyrics-offset-value">±0.0秒</span>
+              <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="0.5" title="歌詞を遅らせる">＋0.5秒</button>
+            </span>
+            <button id="lyricsOtherBtn" type="button" class="btn btn-xs btn-outline">他の候補</button>
+            <button id="lyricsClearBtn" type="button" class="btn btn-xs btn-danger-outline" title="この曲の歌詞の紐付けを解除">解除</button>
+          </div>
+          <div id="lyricsView" class="lyrics-view">
+            <div class="empty-list-msg">曲を再生して「🔍 歌詞を検索」を押すと、歌詞を表示します</div>
+          </div>
+          <p class="lyrics-credit">歌詞データ: <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>（コミュニティ提供の公開データベース。曲によっては見つからない・内容が異なる場合があります）</p>
+        </div>
+
         <!-- Real-time Pitch Bar Card -->
         <div class="card pitch-card">
           <div class="card-header pitch-header">
@@ -152,8 +189,8 @@
           <div class="canvas-container">
             <canvas id="pitchCanvas"></canvas>
             <div id="pitchOverlay" class="canvas-overlay">
-              マイクを ON にするとリアルタイムで音程の軌跡が表示されます<br />
-              （ローカル音源を「🎯 お手本解析」するとお手本音程バーも表示されます）
+              マイクを ON にするとリアルタイムで音程の軌跡が表示されます<span class="guide-only"><br />
+              （ローカル音源を「🎯 お手本解析」するとお手本音程バーも表示されます）</span>
             </div>
           </div>
           <div id="guideSyncRow" class="guide-sync-row" hidden>
@@ -544,7 +581,7 @@
               />
               <p class="drop-title">🎵 音声 / 動画ファイルをドロップ、または選択</p>
               <p class="drop-sub">MP3 / M4A / WAV / MP4 に対応・端末内(IndexedDB)に保存され、スマホでもBGM音量調整が可能です</p>
-              <p class="drop-sub">同名の <code>.pitch.json</code>（<code>tools/prepare_track.py</code> の出力）を一緒に選ぶと、お手本音程として取り込みます</p>
+              <p class="drop-sub guide-only">同名の <code>.pitch.json</code>（<code>tools/prepare_track.py</code> の出力）を一緒に選ぶと、お手本音程として取り込みます</p>
               <button id="selectLocalFilesBtn" type="button" class="btn btn-primary btn-xs">
                 📂 ファイルを選択して保存
               </button>
@@ -680,6 +717,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218g"></script>
+  <script src="./app.js?v=20261218h"></script>
 </body>
 </html>

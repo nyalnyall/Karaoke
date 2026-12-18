@@ -236,3 +236,12 @@
 * 採譜方式の比較（正解付き合成ボーカル 3 曲、mir_eval onset±70ms / pitch±50cent）: 自前カーブ方式 F=0.87〜0.91・音価一致 74〜81% に対し Basic Pitch(ONNX) F=0.76〜0.82（ビブラートで細切れ）。自前方式を既定に採用。Basic Pitch は `pip install --no-deps basic-pitch` + onnxruntime 等で Python 3.13 でも動作（TensorFlow 不要）。
 * 自前方式: 無声/0.75 半音以上の持続的な変化/発音位置（librosa onset ＋ 音量の谷 = 同音の歌い直し）で区切り、区間中央値を音高に。クオンタイズ前に短い隙間を次の音符まで伸ばし（レガート）、拍格子の位相を歌の発音位置に合わせて ±70ms 補正。
 * キー変更の検証: 440Hz 正弦波で +2 → 493.8Hz、−3 → 370.0Hz、実時間 4 秒で表示 4 秒（テンポ不変）。
+
+---
+
+## Phase 7：歌詞表示（LRCLIB）＆ お手本機能のマスク
+- [x] お手本（音程ガイド）機能を UI から非表示に（`FEATURE_GUIDE`、既定 OFF。`?guide=1` で有効化・`?guide=0` で無効化し localStorage に記憶）。コード・保存データ（pitchTrack/notes）は残す。`body.no-guide` で関連 UI を隠し、`isGuideActive()` は常に false
+- [x] 「📝 歌詞」カード: 「🔍 歌詞を検索」で YouTube タイトル/チャンネル名・ローカルのファイル名から曲名とアーティストを推定（【MV】/Official Music Video 等を除去、「曲名」、「アーティスト - 曲名」/「曲名 / アーティスト」に対応、Official髭男dism 等は壊さない）し、LRCLIB（https://lrclib.net、CORS 可・キー不要）を検索。時間同期歌詞を優先し、再生中の長さに近い候補を上位に
+- [x] 時間同期歌詞: 再生位置（YouTube `getCurrentTime()` / ローカルはキー変更も考慮した原曲時間）に合わせて現在行を強調・自動スクロール（手動スクロール後 4 秒は停止）、行クリックでその位置へシーク、±0.5 秒のずれ調整
+- [x] 「🎬 動画に重ねる」: 動画/再生画面の下部に現在行＋次の行を字幕表示（YouTube 埋め込みの全画面表示時は iframe 内のため表示されない）
+- [x] 曲ごとに選んだ歌詞とずれ調整を localStorage（`gitkaraoke_lyrics_v1`、最大 60 曲）に保存し、次回は通信なしで自動表示
