@@ -207,6 +207,7 @@
     lyricsOffset: 0, // 秒（+で歌詞を遅らせる）
     lyricsIndex: -2,
     lyricsUserScrollAt: 0,
+    autoHistoryId: '',
     lyricsOverlayEnabled: localStorage.getItem('gitkaraoke_lyrics_overlay') !== '0',
     lyricsStyle: localStorage.getItem('gitkaraoke_lyrics_style') === 'simple' ? 'simple' : 'karaoke',
     analyzingTrackId: null,
@@ -578,6 +579,14 @@
             state.currentSong.title = data.title;
             state.currentSong.channelTitle = data.author || state.currentSong.channelTitle;
             updateNowPlayingUI();
+            // URL直接読込で仮タイトルのまま記録した履歴も本来の曲名に更新
+            const rec = state.localHistory.find((e) => e.id === state.autoHistoryId);
+            if (rec) {
+              rec.title = state.currentSong.title;
+              rec.channelTitle = state.currentSong.channelTitle;
+              saveJson(STORAGE_KEYS.LOCAL_HISTORY, state.localHistory);
+              renderHistory();
+            }
           }
         }
       }
@@ -616,6 +625,9 @@
       channelTitle: song.channelTitle || 'YouTube',
       thumbnail: song.thumbnail || getThumbnailUrl(song.videoId),
     };
+
+    // YouTube で流した曲は自動でこの端末の履歴に記録（同じ動画は先頭へ移動、最大50件）
+    state.autoHistoryId = recordLocalHistory(state.currentSong).id;
 
     dom.playerPlaceholder.classList.add('hidden');
     dom.playBtn.disabled = false;
@@ -1357,7 +1369,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218l');
+        worker = new Worker('./pitchWorker.js?v=20261218m');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -5399,25 +5411,33 @@
     }
   }
 
+  const LOCAL_HISTORY_MAX = 50;
+
+  /** 端末履歴に記録（同じ動画の古い記録は削除して先頭へ、最大 LOCAL_HISTORY_MAX 件） */
+  function recordLocalHistory(song) {
+    const entry = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      videoId: song.videoId,
+      title: song.title,
+      channelTitle: song.channelTitle,
+      thumbnail: song.thumbnail,
+      sungAt: new Date().toISOString(),
+    };
+    state.localHistory = [entry, ...state.localHistory.filter((e) => e && e.videoId !== song.videoId)].slice(
+      0,
+      LOCAL_HISTORY_MAX
+    );
+    saveJson(STORAGE_KEYS.LOCAL_HISTORY, state.localHistory);
+    renderHistory();
+    return entry;
+  }
+
   async function saveCurrentToHistory() {
     if (!state.currentSong) return;
 
-    const entry = {
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      videoId: state.currentSong.videoId,
-      title: state.currentSong.title,
-      channelTitle: state.currentSong.channelTitle,
-      thumbnail: state.currentSong.thumbnail,
-      sungAt: new Date().toISOString(),
-    };
-
-    // 端末履歴には常に保存
-    state.localHistory.unshift(entry);
-    if (state.localHistory.length > 100) {
-      state.localHistory = state.localHistory.slice(0, 100);
-    }
-    saveJson(STORAGE_KEYS.LOCAL_HISTORY, state.localHistory);
-    renderHistory();
+    // 端末履歴には常に保存（自動記録済みの同じ動画は置き換え）
+    const entry = recordLocalHistory(state.currentSong);
+    state.autoHistoryId = entry.id;
 
     if (state.gasUrl) {
       try {
