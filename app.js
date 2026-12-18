@@ -16,6 +16,7 @@
     GUIDE_AUTOFOLLOW: 'gitkaraoke_guide_autofollow',
     LYRICS: 'gitkaraoke_lyrics_v1',
     LYRICS_OVERLAY: 'gitkaraoke_lyrics_overlay',
+    LYRICS_STYLE: 'gitkaraoke_lyrics_style',
     VOICE_STYLE: 'gitkaraoke_voice_style',
     FEATURE_GUIDE: 'gitkaraoke_feature_guide',
     GOOGLE_CLIENT_ID: 'gitkaraoke_google_client_id',
@@ -207,6 +208,7 @@
     lyricsIndex: -2,
     lyricsUserScrollAt: 0,
     lyricsOverlayEnabled: localStorage.getItem('gitkaraoke_lyrics_overlay') !== '0',
+    lyricsStyle: localStorage.getItem('gitkaraoke_lyrics_style') === 'simple' ? 'simple' : 'karaoke',
     analyzingTrackId: null,
     analyzeProgress: 0,
 
@@ -276,6 +278,7 @@
     lyricsOverlayCurrent: document.getElementById('lyricsOverlayCurrent'),
     lyricsOverlayNext: document.getElementById('lyricsOverlayNext'),
     lyricsOverlayToggle: document.getElementById('lyricsOverlayToggle'),
+    lyricsStyleGroup: document.getElementById('lyricsStyleGroup'),
     lyricsSearchBtn: document.getElementById('lyricsSearchBtn'),
     lyricsSearchForm: document.getElementById('lyricsSearchForm'),
     lyricsQueryTitle: document.getElementById('lyricsQueryTitle'),
@@ -1354,7 +1357,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218k');
+        worker = new Worker('./pitchWorker.js?v=20261218l');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -3133,10 +3136,22 @@
       .forEach((raw) => {
         const stamps = [...raw.matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
         if (!stamps.length) return;
-        const body = raw.replace(/\[[^\]]*\]/g, '').trim();
+        const withWords = raw.replace(/\[[^\]]*\]/g, '');
+        // 拡張LRC（<mm:ss.xx>単語ごとの時刻）があればカラオケ表示の塗り分けに使う
+        const words = [];
+        const wordRe = /<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>([^<]*)/g;
+        let wm;
+        while ((wm = wordRe.exec(withWords))) {
+          const wt = Number(wm[1]) * 60 + Number(String(wm[2]).replace(':', '.'));
+          if (Number.isFinite(wt) && wm[3]) words.push({ t: wt, text: wm[3] });
+        }
+        const body = withWords.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
         stamps.forEach((m) => {
           const t = Number(m[1]) * 60 + Number(String(m[2]).replace(':', '.'));
-          if (Number.isFinite(t)) lines.push({ t, text: body });
+          if (!Number.isFinite(t)) return;
+          const line = { t, text: body };
+          if (words.length && stamps.length === 1) line.words = words;
+          lines.push(line);
         });
       });
     return lines.sort((a, b) => a.t - b.t);
@@ -3299,11 +3314,253 @@
   }
 
   function updateLyricsOverlay(cur, next) {
+    if (state.lyricsStyle === 'karaoke') {
+      ensureKaraokeLoop();
+      return;
+    }
+    dom.lyricsOverlay.classList.remove('karaoke');
     const show = Boolean(state.lyricsOverlayEnabled && cur !== null && (cur || next));
     dom.lyricsOverlay.hidden = !show;
     if (!show) return;
     if (dom.lyricsOverlayCurrent.textContent !== (cur || '')) dom.lyricsOverlayCurrent.textContent = cur || '';
     if (dom.lyricsOverlayNext.textContent !== (next || '')) dom.lyricsOverlayNext.textContent = next || '';
+  }
+
+  /* -------------------------------------------------------------------------
+   * カラオケ風字幕: 2段交互（上=左寄せ / 下=右寄せ）＋歌った部分を左から塗り替え
+   * ----------------------------------------------------------------------- */
+  const KARA = { LEAD_IN: 3.5, HOLD_AFTER: 1.2, MIN_DUR: 1.2, SEC_PER_CHAR: 0.42 };
+  const kara = { raf: 0, slots: null, built: null, rawT: null, baseT: 0, baseAt: 0, lastChangeAt: 0 };
+
+  function buildKaraokeTimeline(synced) {
+    const out = [];
+    for (let i = 0; i < synced.length; i++) {
+      const line = synced[i];
+      if (!line.text) continue;
+      const nextT = i + 1 < synced.length ? synced[i + 1].t : line.t + 8;
+      const chars = Array.from(line.text.replace(/\s+/g, '')).length || 1;
+      let end;
+      if (line.words && line.words.length) {
+        const last = line.words[line.words.length - 1];
+        const lastLen = Array.from(last.text.trim()).length || 1;
+        end = Math.min(nextT, last.t + Math.max(0.3, lastLen * 0.25));
+      } else {
+        end = line.t + Math.max(KARA.MIN_DUR, Math.min(nextT - line.t - 0.15, chars * KARA.SEC_PER_CHAR + 0.6));
+      }
+      end = Math.max(line.t + 0.3, end);
+      const parts = line.words ? [line.text] : splitLongLyricLine(line.text);
+      if (parts.length === 1) {
+        out.push({ t: line.t, end, text: line.text, words: line.words || null });
+        continue;
+      }
+      // 長い行は分割し、文字数に比例して時間を配分（上下の段に交互に表示）
+      const total = parts.reduce((n, x) => n + Array.from(x).length, 0);
+      let t0 = line.t;
+      parts.forEach((part) => {
+        const t1 = t0 + ((end - line.t) * Array.from(part).length) / total;
+        out.push({ t: t0, end: t1, text: part, words: null });
+        t0 = t1;
+      });
+    }
+    return out;
+  }
+
+  /** 表示幅の目安（全角=1、半角=0.55）が上限を超える行を、空白・句読点を優先して均等に分割 */
+  function splitLongLyricLine(text, maxUnits = 20) {
+    const chars = Array.from(text);
+    const unit = (c) => (/[\u0000-\u00ff\uff61-\uff9f]/.test(c) ? 0.55 : 1);
+    const cum = [];
+    let w = 0;
+    chars.forEach((c) => {
+      w += unit(c);
+      cum.push(w);
+    });
+    if (w <= maxUnits) return [text];
+    const pieces = Math.ceil(w / maxUnits);
+    const isBreak = (i) => i >= 0 && i < chars.length - 1 && /[\s、。,.!?！？・」』）)]/.test(chars[i]);
+    const cuts = [];
+    for (let k = 1; k < pieces; k++) {
+      const goal = (w * k) / pieces;
+      let ideal = cum.findIndex((x) => x >= goal);
+      let best = ideal;
+      for (let d = 0; d <= 5; d++) {
+        if (isBreak(ideal + d)) { best = ideal + d; break; }
+        if (isBreak(ideal - d)) { best = ideal - d; break; }
+      }
+      if (best > (cuts[cuts.length - 1] ?? -1)) cuts.push(best);
+    }
+    const out = [];
+    let start = 0;
+    cuts.forEach((c) => {
+      out.push(chars.slice(start, c + 1).join('').trim());
+      start = c + 1;
+    });
+    out.push(chars.slice(start).join('').trim());
+    return out.filter(Boolean);
+  }
+
+
+  /** 行内の進み具合（0〜1、文字数ベース） */
+  function karaokeProgress(line, lt) {
+    if (lt <= line.t) return 0;
+    if (lt >= line.end) return 1;
+    if (line.words) {
+      const total = line.words.reduce((n, w) => n + Array.from(w.text).length, 0) || 1;
+      let before = 0;
+      for (let i = 0; i < line.words.length; i++) {
+        const w = line.words[i];
+        const len = Array.from(w.text).length;
+        const wEnd = i + 1 < line.words.length ? line.words[i + 1].t : line.end;
+        if (lt < w.t) return before / total;
+        if (lt < wEnd) return (before + len * Math.min(1, (lt - w.t) / Math.max(0.05, wEnd - w.t))) / total;
+        before += len;
+      }
+      return 1;
+    }
+    return (lt - line.t) / (line.end - line.t);
+  }
+
+  /** YouTube の getCurrentTime は更新が粗いので、再生中は経過時間で補間して塗りを滑らかにする */
+  function getSmoothPlaybackTime() {
+    const raw = getPlaybackTimeSec();
+    if (raw === null) return null;
+    const now = performance.now();
+    if (state.playerMode === 'local') return raw;
+    if (raw !== kara.rawT) {
+      const wasPlaying = kara.rawT !== null && raw > kara.rawT && raw - kara.rawT < 1.5;
+      kara.rawT = raw;
+      // 補間値が少し先行していた場合は巻き戻さない（ちらつき防止）
+      const predicted = kara.baseT + (now - kara.baseAt) / 1000;
+      kara.baseT = wasPlaying && predicted > raw && predicted - raw < 0.35 ? predicted : raw;
+      kara.baseAt = now;
+      kara.lastChangeAt = now;
+      return kara.baseT;
+    }
+    if (now - kara.lastChangeAt < 1200) {
+      return kara.baseT + Math.min(0.6, (now - kara.baseAt) / 1000);
+    }
+    return raw;
+  }
+
+  function ensureKaraokeSlots() {
+    if (kara.slots) return kara.slots;
+    const mk = (cls) => {
+      const line = document.createElement('div');
+      line.className = `kara-line ${cls}`;
+      const base = document.createElement('span');
+      base.className = 'kara-base';
+      const fill = document.createElement('span');
+      fill.className = 'kara-fill';
+      fill.setAttribute('aria-hidden', 'true');
+      line.append(base, fill);
+      dom.lyricsOverlay.appendChild(line);
+      return { line, base, fill, idx: -1, p: -1 };
+    };
+    kara.slots = [mk('kara-top'), mk('kara-bottom')];
+    const refit = () => kara.slots.forEach((sl) => (sl.idx = -2));
+    window.addEventListener('resize', refit);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(refit).catch(() => {});
+    return kara.slots;
+  }
+
+  function setKaraokeSlot(slot, line, idx, p) {
+    if (slot.idx !== idx) {
+      slot.idx = idx;
+      const text = line ? line.text : '';
+      slot.base.textContent = text;
+      slot.fill.textContent = text;
+      slot.line.hidden = !line;
+      slot.p = -1;
+      // 長い行は動画の幅に収まるよう文字を縮める
+      slot.line.style.fontSize = '';
+      if (line && slot.base.clientWidth > 0 && slot.base.scrollWidth > slot.base.clientWidth + 1) {
+        slot.line.style.fontSize = `${Math.max(0.5, (slot.base.clientWidth / slot.base.scrollWidth) * 0.96).toFixed(3)}em`;
+      }
+    }
+    const q = Math.round(Math.max(0, Math.min(1, p)) * 1000) / 10;
+    if (q !== slot.p) {
+      slot.p = q;
+      slot.fill.style.clipPath = `inset(-20% ${100 - q}% -20% -2%)`;
+    }
+  }
+
+  function renderKaraokeFrame() {
+    const L = state.lyrics;
+    const enabled = state.lyricsStyle === 'karaoke' && state.lyricsOverlayEnabled && L && L.synced && getCurrentSongKey();
+    if (!enabled) {
+      if (state.lyricsStyle === 'karaoke') dom.lyricsOverlay.hidden = true;
+      return false;
+    }
+    if (kara.built !== L.synced) {
+      kara.timeline = buildKaraokeTimeline(L.synced);
+      kara.built = L.synced;
+      if (kara.slots) kara.slots.forEach((s) => (s.idx = -2));
+    }
+    const tl = kara.timeline;
+    const t = getSmoothPlaybackTime();
+    if (t === null || !tl.length) return true;
+    const lt = t - state.lyricsOffset;
+    let k = -1;
+    let lo = 0;
+    let hi = tl.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (tl[mid].t <= lt) {
+        k = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    const slots = ensureKaraokeSlots();
+    dom.lyricsOverlay.classList.add('karaoke');
+    const shown = [null, null];
+    const nextStart = k + 1 < tl.length ? tl[k + 1].t : Infinity;
+    if (k >= 0 && (lt <= tl[k].end + KARA.HOLD_AFTER || nextStart - lt <= KARA.LEAD_IN)) {
+      // 歌唱中（または次の行が近い）: 今の行と次の行
+      shown[k % 2] = { idx: k, p: karaokeProgress(tl[k], lt) };
+      if (k + 1 < tl.length) shown[(k + 1) % 2] = { idx: k + 1, p: 0 };
+    } else if (nextStart - lt <= KARA.LEAD_IN) {
+      // 間奏明け・曲の頭: 次の2行を先に表示
+      const a = k + 1;
+      shown[a % 2] = { idx: a, p: 0 };
+      if (a + 1 < tl.length) shown[(a + 1) % 2] = { idx: a + 1, p: 0 };
+    }
+    const any = shown[0] || shown[1];
+    dom.lyricsOverlay.hidden = !any;
+    slots.forEach((slot, i) => {
+      const s = shown[i];
+      setKaraokeSlot(slot, s ? tl[s.idx] : null, s ? s.idx : -1, s ? s.p : 0);
+    });
+    return true;
+  }
+
+  function ensureKaraokeLoop() {
+    if (kara.raf) return;
+    const tick = () => {
+      kara.raf = 0;
+      if (renderKaraokeFrame()) kara.raf = requestAnimationFrame(tick);
+    };
+    kara.raf = requestAnimationFrame(tick);
+  }
+
+  function applyLyricsStyle(style) {
+    state.lyricsStyle = style === 'simple' ? 'simple' : 'karaoke';
+    try {
+      localStorage.setItem(STORAGE_KEYS.LYRICS_STYLE, state.lyricsStyle);
+    } catch {
+      // ignore
+    }
+    if (dom.lyricsStyleGroup) {
+      dom.lyricsStyleGroup.querySelectorAll('[data-lyrics-style]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.lyricsStyle === state.lyricsStyle);
+      });
+    }
+    if (kara.slots) kara.slots.forEach((s) => (s.line.hidden = state.lyricsStyle !== 'karaoke'));
+    if (state.lyricsStyle === 'karaoke') {
+      if (kara.slots) kara.slots.forEach((s) => (s.idx = -2));
+    } else {
+      dom.lyricsOverlay.classList.remove('karaoke');
+    }
+    updateLyricsSync(true);
   }
 
   /** 再生位置に合わせて今の行を強調・自動スクロール・字幕表示（約8回/秒） */
@@ -3440,6 +3697,13 @@
       }
       updateLyricsSync(true);
     });
+    if (dom.lyricsStyleGroup) {
+      dom.lyricsStyleGroup.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-lyrics-style]');
+        if (b) applyLyricsStyle(b.dataset.lyricsStyle);
+      });
+    }
+    applyLyricsStyle(state.lyricsStyle);
     ['wheel', 'touchmove'].forEach((ev) =>
       dom.lyricsView.addEventListener(ev, () => {
         state.lyricsUserScrollAt = Date.now();

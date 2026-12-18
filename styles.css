@@ -2533,3 +2533,108 @@ details.acc-mini .cloud-help {
   padding: 8px 10px 10px;
   margin: 0;
 }
+
+/* ---------- カラオケ風字幕 ---------- */
+.lyrics-style-seg {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  min-width: 190px;
+}
+
+.lyrics-overlay:not(.karaoke) .kara-line {
+  display: none;
+}
+
+.lyrics-overlay.karaoke {
+  bottom: 4%;
+  padding: 0 3.5%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+  font-size: clamp(1rem, 3.7vw, 2.1rem);
+}
+
+.lyrics-overlay.karaoke .lyrics-overlay-current,
+.lyrics-overlay.karaoke .lyrics-overlay-next {
+  display: none;
+}
+
+.kara-line {
+  position: relative;
+  max-width: 94%;
+  font-weight: 900;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: visible;
+  font-family: 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+}
+
+.kara-top {
+  align-self: flex-start;
+}
+
+.kara-bottom {
+  align-self: flex-end;
+  margin-right: 1%;
+}
+
+.kara-base,
+.kara-fill {
+  display: block;
+  white-space: nowrap;
+}
+
+/* 未歌唱: 白文字＋濃紺のフチ */
+.kara-base {
+  color: #fff;
+  text-shadow:
+    -2px -2px 0 #14123a, 2px -2px 0 #14123a, -2px 2px 0 #14123a, 2px 2px 0 #14123a,
+    0 -2px 0 #14123a, 0 2px 0 #14123a, -2px 0 0 #14123a, 2px 0 0 #14123a,
+    0 3px 8px rgba(0, 0, 0, 0.7);
+}
+
+/* 歌唱済み: 青文字＋白フチ（左から塗り替え） */
+.kara-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: #1e5bff;
+  text-shadow:
+    -2px -2px 0 #fff, 2px -2px 0 #fff, -2px 2px 0 #fff, 2px 2px 0 #fff,
+    0 -2px 0 #fff, 0 2px 0 #fff, -2px 0 0 #fff, 2px 0 0 #fff,
+    0 0 10px rgba(30, 91, 255, 0.65);
+  clip-path: inset(-20% 100% -20% -2%);
+  will-change: clip-path;
+}
+
+@media (max-width: 640px) {
+  .kara-base,
+  .kara-fill {
+    text-shadow: none;
+    -webkit-text-stroke: 0;
+  }
+
+  .kara-base {
+    text-shadow:
+      -1.5px -1.5px 0 #14123a, 1.5px -1.5px 0 #14123a, -1.5px 1.5px 0 #14123a, 1.5px 1.5px 0 #14123a,
+      0 2px 5px rgba(0, 0, 0, 0.7);
+  }
+
+  .kara-fill {
+    text-shadow:
+      -1.5px -1.5px 0 #fff, 1.5px -1.5px 0 #fff, -1.5px 1.5px 0 #fff, 1.5px 1.5px 0 #fff;
+  }
+}
+
+/* 音声のみの曲で字幕が出ている間は、ジャケット表示を上に寄せて重なりを避ける */
+.video-wrapper:has(.lyrics-overlay.karaoke:not([hidden])) .local-audio-poster {
+  justify-content: flex-start;
+  padding-top: 5%;
+  gap: 4px;
+}
+
+.video-wrapper:has(.lyrics-overlay.karaoke:not([hidden])) .local-poster-disc {
+  transform: scale(0.75);
+}
