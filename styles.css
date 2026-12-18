@@ -3390,3 +3390,30 @@ body.is-fullscreen .video-wrapper.fs-active .fs-exit-mini {
   opacity: 0;
   pointer-events: none;
 }
+
+/* ---------- ノッチ / カメラ部分（safe-area 上端）を単色で塗り、もや状に見えるのを防ぐ ---------- */
+body::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--safe-top);
+  background: var(--bg-base);
+  z-index: 95;
+  pointer-events: none;
+}
+
+body.is-fullscreen::before {
+  background: #000;
+}
+
+/* 全画面の操作バーの影はステータスバーより下から始める */
+body.is-fullscreen .fs-controls {
+  top: var(--safe-top);
+  padding-top: 8px;
+}
+
+.video-wrapper.pseudo-fullscreen .fs-controls {
+  padding-top: 8px;
+}
