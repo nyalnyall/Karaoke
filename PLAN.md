@@ -79,9 +79,14 @@
 * **iPhone の Safari は要素の全画面（Fullscreen API）に未対応**（`<video>` のネイティブ全画面のみで、字幕は重ねられない）。iPad / Android / PC は対応。
 
 ### 進捗チェックリスト
-- [ ] 9-1. 独自の「⛶ 全画面」ボタン（`.video-wrapper` を全画面化。YouTube 側の全画面ボタンは `playerVars.fs = 0` で非表示）
-- [ ] 9-2. 全画面中の簡易操作バー（再生/一時停止・頭出し・歌詞ずれ ±0.5・マイク・全画面解除、3 秒で自動非表示）と字幕の拡大
-- [ ] 9-3. Fullscreen API 非対応環境（iPhone）では「疑似全画面」（画面いっぱいに固定表示）で代替
+- [x] 9-1. 独自の「⛶ 全画面」ボタン（`.video-wrapper` を全画面化。YouTube 側の全画面ボタンは `playerVars.fs = 0` で非表示）
+- [x] 9-2. 全画面中の簡易操作バー（再生/一時停止・頭出し・歌詞ずれ ±0.5・マイク・全画面解除、3 秒で自動非表示）と字幕の拡大
+- [x] 9-3. Fullscreen API 非対応環境（iPhone）では「疑似全画面」（画面いっぱいに固定表示）で代替
+
+### 実装メモ（完了時）
+* `enterStageFullscreen` / `exitStageFullscreen` / `isStageFullscreen`。Fullscreen API が使えない・失敗した場合は自動で疑似全画面（`.pseudo-fullscreen`）にフォールバック。
+* 操作バー（`#fsControls`）は上部に配置（字幕は下部）。上端 44px の透明帯（`#fsHotzone`）・ローカル動画部分のタップ・バー操作で再表示し、3 秒で自動的に隠れる。
+* 全画面切替時に `resize` を発火して字幕の文字サイズ合わせと音程バーを再計算。ヘッドレス検証では疑似全画面で画面全体を覆い、字幕表示・ずれ調整・「戻る」/✕ での解除を確認。
 
 ### 実装仕様
 1. **全画面の開始/終了**: `wrapper.requestFullscreen()` → 無ければ `webkitRequestFullscreen()`。終了は `document.exitFullscreen()` / `webkitExitFullscreen()`。`fullscreenchange` / `webkitfullscreenchange` でボタン表示と `body.is-fullscreen` を切替。可能なら `screen.orientation.lock('landscape')`（失敗は無視）。

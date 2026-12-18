@@ -12,14 +12,14 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="GitKaraoke" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218r" />
+  <meta name="build-version" content="20261218s" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218r" />
+  <link rel="stylesheet" href="./styles.css?v=20261218s" />
 </head>
 <body>
   <div class="app-shell">
@@ -80,6 +80,20 @@
               <div id="lyricsOverlayCurrent" class="lyrics-overlay-current"></div>
               <div id="lyricsOverlayNext" class="lyrics-overlay-next"></div>
             </div>
+            <!-- 全画面中の操作バー（上部）。iframe のタップを妨げないよう、上端の細い帯だけで表示を切り替える -->
+            <div id="fsHotzone" class="fs-hotzone" aria-hidden="true"></div>
+            <div id="fsControls" class="fs-controls" role="toolbar" aria-label="全画面の操作">
+              <button id="fsPlayBtn" type="button" class="fs-btn" title="再生 / 一時停止">⏯</button>
+              <button id="fsRewindBtn" type="button" class="fs-btn" title="頭出し">⏮</button>
+              <span class="fs-group" title="歌詞のずれ（＋で遅らせる）">
+                <button type="button" class="fs-btn" data-fs-lyrics="-0.5" title="歌詞を0.5秒早める">−0.5</button>
+                <span id="fsLyricsOffset" class="fs-offset">📝 ±0.0秒</span>
+                <button type="button" class="fs-btn" data-fs-lyrics="0.5" title="歌詞を0.5秒遅らせる">＋0.5</button>
+              </span>
+              <span class="fs-spacer"></span>
+              <button id="fsMicBtn" type="button" class="fs-btn" title="マイクのON/OFF">🎙️</button>
+              <button id="fsExitBtn" type="button" class="fs-btn fs-exit" title="全画面を終了">✕</button>
+            </div>
           </div>
 
           <!-- Local Media Seek / Vocal Separation / Key -->
@@ -127,6 +141,9 @@
               </button>
               <button id="rewindBtn" class="btn btn-secondary" type="button" disabled title="頭出し">
                 <span class="bi">⏮</span><span class="bl">頭出し</span>
+              </button>
+              <button id="fullscreenBtn" class="btn btn-secondary" type="button" title="全画面（歌詞も重ねて表示）">
+                <span class="bi">⛶</span><span class="bl">全画面</span>
               </button>
             </div>
 
@@ -717,6 +734,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218r"></script>
+  <script src="./app.js?v=20261218s"></script>
 </body>
 </html>

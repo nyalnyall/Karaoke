@@ -290,6 +290,15 @@
     lyricsSourceInfo: document.getElementById('lyricsSourceInfo'),
     lyricsSyncControls: document.getElementById('lyricsSyncControls'),
     lyricsOffsetInput: document.getElementById('lyricsOffsetInput'),
+    videoWrapper: document.querySelector('.video-wrapper'),
+    fullscreenBtn: document.getElementById('fullscreenBtn'),
+    fsControls: document.getElementById('fsControls'),
+    fsHotzone: document.getElementById('fsHotzone'),
+    fsPlayBtn: document.getElementById('fsPlayBtn'),
+    fsRewindBtn: document.getElementById('fsRewindBtn'),
+    fsMicBtn: document.getElementById('fsMicBtn'),
+    fsExitBtn: document.getElementById('fsExitBtn'),
+    fsLyricsOffset: document.getElementById('fsLyricsOffset'),
     lyricsOffsetSlider: document.getElementById('lyricsOffsetSlider'),
     lyricsOffsetRange: document.getElementById('lyricsOffsetRange'),
     lyricsApplyDiffBtn: document.getElementById('lyricsApplyDiffBtn'),
@@ -551,6 +560,7 @@
     const playerVars = {
       playsinline: 1,
       rel: 0,
+      fs: 0, // YouTube 側の全画面は字幕を重ねられないため、独自の全画面（.video-wrapper）を使う
       modestbranding: 1,
       enablejsapi: 1,
     };
@@ -1380,7 +1390,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218r');
+        worker = new Worker('./pitchWorker.js?v=20261218s');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -3400,6 +3410,7 @@
       dom.lyricsOffsetRange.textContent = `${formatLyricsOffset(center - 10).replace('.0', '')} 〜 ${formatLyricsOffset(center + 10).replace('.0', '')}`;
     }
     dom.lyricsOffsetSlider.value = String(v);
+    if (dom.fsLyricsOffset) dom.fsLyricsOffset.textContent = `📝 ${v ? formatLyricsOffset(v) : '±0.0秒'}`;
   }
 
   function setLyricsOffset(v, { recenter = true } = {}) {
@@ -4836,6 +4847,7 @@
     dom.micToggleBtn.classList.toggle('btn-mic-off', !isOn);
     setBtnLabel(dom.micToggleBtn, '🎙️', isOn ? 'マイクをOFF' : 'マイクをON');
 
+    if (dom.fsMicBtn) dom.fsMicBtn.classList.toggle('on', isOn);
     dom.micStatusBadge.classList.toggle('status-on', isOn);
     dom.micStatusBadge.classList.toggle('status-off', !isOn);
     dom.micStatusBadge.textContent = isOn ? 'マイク ON' : 'マイク OFF';
@@ -6125,7 +6137,9 @@
       return;
     }
     if (backGuard.depth > 0) backGuard.depth -= 1;
-    if (!dom.settingsModal.hidden) {
+    if (dom.videoWrapper && dom.videoWrapper.classList.contains('pseudo-fullscreen')) {
+      exitPseudoFullscreen(true);
+    } else if (!dom.settingsModal.hidden) {
       closeSettingsModal(true);
     } else if (ui.sheetOpen) {
       setDockOpen(false, true);
@@ -6703,6 +6717,126 @@
     });
   }
 
+  /* =========================================================================
+   * 全画面（Phase 9）: YouTube の全画面ではなく、動画＋字幕を含む .video-wrapper を全画面化
+   *   Fullscreen API 非対応（iPhone Safari）は CSS の「疑似全画面」で代替
+   * ========================================================================= */
+  const FS_IDLE_MS = 3000;
+  const fsState = { idleTimer: 0, hintShown: false };
+
+  function nativeFullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function canNativeFullscreen() {
+    const el = dom.videoWrapper;
+    return Boolean(
+      el && (el.requestFullscreen || el.webkitRequestFullscreen) && (document.fullscreenEnabled || document.webkitFullscreenEnabled)
+    );
+  }
+
+  function isStageFullscreen() {
+    return nativeFullscreenElement() === dom.videoWrapper || dom.videoWrapper.classList.contains('pseudo-fullscreen');
+  }
+
+  async function enterStageFullscreen() {
+    const el = dom.videoWrapper;
+    if (canNativeFullscreen()) {
+      try {
+        if (el.requestFullscreen) await el.requestFullscreen({ navigationUI: 'hide' });
+        else el.webkitRequestFullscreen();
+        try {
+          if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape');
+        } catch {
+          // 端末・ブラウザが向きの固定に未対応なら無視
+        }
+        return;
+      } catch (err) {
+        console.warn('requestFullscreen failed, fallback to pseudo:', err);
+      }
+    }
+    // 疑似全画面（iPhone など）
+    el.classList.add('pseudo-fullscreen');
+    pushBackLayer();
+    onStageFullscreenChange();
+    if (!fsState.hintShown) {
+      fsState.hintShown = true;
+      showToast('横向きにすると大きく表示できます（ホーム画面に追加したアプリならアドレスバーも消えます）。', 'info');
+    }
+  }
+
+  function exitPseudoFullscreen(fromBack = false) {
+    if (!dom.videoWrapper.classList.contains('pseudo-fullscreen')) return;
+    dom.videoWrapper.classList.remove('pseudo-fullscreen');
+    if (!fromBack) popBackLayer();
+    onStageFullscreenChange();
+  }
+
+  function exitStageFullscreen() {
+    if (nativeFullscreenElement()) {
+      try {
+        if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
+      } catch {
+        // ignore
+      }
+      if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } else {
+      exitPseudoFullscreen(false);
+    }
+  }
+
+  function onStageFullscreenChange() {
+    const on = isStageFullscreen();
+    document.body.classList.toggle('is-fullscreen', on);
+    setBtnLabel(dom.fullscreenBtn, on ? '🗗' : '⛶', on ? '全画面を終了' : '全画面');
+    if (on) showFsControls();
+    // レイアウトが変わるので字幕の文字サイズ合わせ・音程バーを再計算
+    setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 120);
+  }
+
+  function showFsControls() {
+    if (!isStageFullscreen()) return;
+    dom.videoWrapper.classList.add('fs-active');
+    clearTimeout(fsState.idleTimer);
+    fsState.idleTimer = setTimeout(() => dom.videoWrapper.classList.remove('fs-active'), FS_IDLE_MS);
+  }
+
+  function isPlaybackPlaying() {
+    if (state.playerMode === 'local') return Boolean(dom.localMediaEl && !dom.localMediaEl.paused && !dom.localMediaEl.ended);
+    try {
+      return Boolean(state.ytPlayer && state.ytPlayer.getPlayerState && state.ytPlayer.getPlayerState() === 1);
+    } catch {
+      return false;
+    }
+  }
+
+  function initStageFullscreen() {
+    if (!dom.videoWrapper || !dom.fullscreenBtn) return;
+    dom.fullscreenBtn.addEventListener('click', () => (isStageFullscreen() ? exitStageFullscreen() : enterStageFullscreen()));
+    ['fullscreenchange', 'webkitfullscreenchange'].forEach((ev) => document.addEventListener(ev, onStageFullscreenChange));
+    dom.fsExitBtn.addEventListener('click', exitStageFullscreen);
+    dom.fsPlayBtn.addEventListener('click', () => (isPlaybackPlaying() ? dom.pauseBtn.click() : dom.playBtn.click()));
+    dom.fsRewindBtn.addEventListener('click', () => dom.rewindBtn.click());
+    dom.fsMicBtn.addEventListener('click', () => dom.micToggleBtn.click());
+    dom.fsControls.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fs-lyrics]');
+      if (b && state.lyrics) setLyricsOffset(state.lyricsOffset + Number(b.dataset.fsLyrics));
+      showFsControls();
+    });
+    ['pointerdown', 'pointermove'].forEach((ev) => {
+      dom.fsHotzone.addEventListener(ev, showFsControls);
+      dom.fsControls.addEventListener(ev, showFsControls);
+    });
+    // ローカル動画/ジャケット部分のタップでも操作バーを出す（YouTube iframe 上のタップは取れない）
+    dom.localMediaStage.addEventListener('pointerdown', showFsControls);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && dom.videoWrapper.classList.contains('pseudo-fullscreen')) exitPseudoFullscreen(false);
+    });
+  }
+
   function init() {
     document.body.classList.toggle('no-guide', !FEATURE_GUIDE);
     // ビルドバージョンをフッターに表示
@@ -6753,6 +6887,7 @@
     updateQuotaUI();
     updateGasStatusUI();
     migrateLyricsPrefs();
+    initStageFullscreen();
     updateMicUI(false);
     updateLatencyBadge();
     renderFavorites();
