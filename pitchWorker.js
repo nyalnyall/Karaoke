@@ -450,7 +450,9 @@ self.onmessage = function (e) {
     const cleaned = postProcess(frames);
     report(100);
 
-    self.postMessage({ type: 'done', pitchTrack: { dt, frames: cleaned } });
+    // t0: frames[i] は時刻 t0 + i*dt を中心とする窓の音程（YIN 窓 1024 サンプルの中心）
+    const t0 = Math.round((512 / sampleRate) * 10000) / 10000;
+    self.postMessage({ type: 'done', pitchTrack: { dt, t0, frames: cleaned } });
   } catch (err) {
     self.postMessage({ type: 'error', message: (err && err.message) || String(err) });
   }

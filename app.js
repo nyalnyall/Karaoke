@@ -12,6 +12,7 @@
     LOCAL_HISTORY: 'gitkaraoke_history_local', // この端末の歌唱履歴
     QUOTA: 'gitkaraoke_yt_quota',
     MIXER: 'gitkaraoke_mixer_prefs',
+    GUIDE_OFFSET: 'gitkaraoke_guide_offset_ms',
     GOOGLE_CLIENT_ID: 'gitkaraoke_google_client_id',
     LIBRARY: 'gitkaraoke_library_cache',
     DRIVE_FOLDER_ID: 'gitkaraoke_drive_folder_id',
@@ -31,6 +32,7 @@
   const GUIDE_FUTURE_SEC = 2.5; // 先読み表示秒数
   const GUIDE_PLAYHEAD_RATIO = 0.55; // プレイヘッドの横位置(プロット幅比)
   const GUIDE_HIT_TOLERANCE = 1.5; // 判定ヒット許容(半音)
+  const GUIDE_LEGACY_T0 = 0.032; // t0 未記録の旧解析データ（16kHz・窓1024の中心）
   const GUIDE_ANALYSIS_RATES = [16000, 22050]; // 解析用ダウンサンプリング候補
   // Phase 5: Google Drive + Spreadsheet Library
   const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
@@ -163,6 +165,8 @@
     guideLiveMidi: null,
     guideCurrentHit: false,
     guideScore: { hits: 0, total: 0 },
+    guideOffsetMs: Number(localStorage.getItem(STORAGE_KEYS.GUIDE_OFFSET)) || 0, // 手動/自動補正（+で お手本を遅らせる）
+    calibSamples: [], // 自動補正用 { t, midi }（お手本時間軸上の自分の声）
     guideScoreText: '',
     guideRafId: null,
     analyzingTrackId: null,
@@ -215,6 +219,10 @@
     pitchCanvas: document.getElementById('pitchCanvas'),
     pitchOverlay: document.getElementById('pitchOverlay'),
     guideScoreBadge: document.getElementById('guideScoreBadge'),
+    guideSyncRow: document.getElementById('guideSyncRow'),
+    guideOffsetSlider: document.getElementById('guideOffsetSlider'),
+    guideOffsetValue: document.getElementById('guideOffsetValue'),
+    guideAutoSyncBtn: document.getElementById('guideAutoSyncBtn'),
 
     // Mixer
     micToggleBtn: document.getElementById('micToggleBtn'),
@@ -1254,7 +1262,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218d');
+        worker = new Worker('./pitchWorker.js?v=20261218e');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -1343,6 +1351,7 @@
     const segments = [];
     if (!track || !Array.isArray(track.frames)) return segments;
     const dt = Number(track.dt) || GUIDE_DT;
+    const t0 = getTrackT0(track);
     const frames = track.frames;
     const MAX_GAP = 1; // 1フレームの欠落は同一ノートとして連結
     const MIN_FRAMES = 3; // 120ms未満の断片は捨てる
@@ -1351,8 +1360,8 @@
     const close = () => {
       if (cur && cur.n >= MIN_FRAMES) {
         segments.push({
-          start: cur.startIdx * dt,
-          end: (cur.endIdx + 1) * dt,
+          start: t0 + (cur.startIdx - 0.5) * dt,
+          end: t0 + (cur.endIdx + 0.5) * dt,
           midi: Math.round(cur.sum / cur.n),
         });
       }
@@ -1406,17 +1415,60 @@
     );
   }
 
+  function getTrackT0(track) {
+    const t0 = Number(track && track.t0);
+    return Number.isFinite(t0) && t0 >= 0 && t0 < 1 ? t0 : GUIDE_LEGACY_T0;
+  }
+
   function getGuideMidiAt(t) {
     const track = state.guideTrack;
     if (!track) return null;
-    const idx = Math.floor(t / (track.dt || GUIDE_DT));
+    const idx = Math.round((t - getTrackT0(track)) / (track.dt || GUIDE_DT));
     const v = track.frames[idx];
     return v === undefined ? null : v;
+  }
+
+  /**
+   * いま耳に届いている音源の位置（お手本時間軸）。
+   * 再生位置から BGM 出力遅延（ブラウザが報告する値）と手動/自動補正値を差し引く。
+   */
+  function getAudibleGuideTime() {
+    const media = dom.localMediaEl;
+    let t = media.currentTime || 0;
+    if (!media.paused) {
+      const ctx = state.bgmAudioCtx;
+      const outLat = ctx ? (Number(ctx.baseLatency) || 0) + (Number(ctx.outputLatency) || 0) : 0;
+      t -= Math.min(0.5, outLat);
+    }
+    return t - state.guideOffsetMs / 1000;
+  }
+
+  /** マイクで拾った声が解析されるまでの遅延（入力バッファ＋解析窓の半分） */
+  function getMicAnalysisDelay() {
+    const ctx = state.audioCtx;
+    if (!ctx) return 0;
+    const windowDelay = state.dryAnalyser ? state.dryAnalyser.fftSize / 2 / ctx.sampleRate : 0;
+    return Math.min(0.3, (Number(ctx.baseLatency) || 0) + windowDelay);
+  }
+
+  /** お手本の音程と照合（±1フレームの時間ゆらぎを許容）。最も近いお手本値と差を返す */
+  function matchGuideAt(t, midi) {
+    const dt = (state.guideTrack && state.guideTrack.dt) || GUIDE_DT;
+    let best = null;
+    for (const off of [0, -dt, dt]) {
+      const g = getGuideMidiAt(t + off);
+      if (g === null) continue;
+      const shifted = midi - Math.round((midi - g) / 12) * 12; // オクターブ違いはお手本側へ寄せる
+      const diff = Math.abs(shifted - g);
+      if (!best || diff < best.diff) best = { guide: g, shifted, diff };
+    }
+    return best;
   }
 
   function resetGuideScore() {
     state.guideScore = { hits: 0, total: 0 };
     state.userTimeline = [];
+    state.calibSamples = [];
     state.guideCurrentHit = false;
     updateGuideScoreUI(true);
   }
@@ -1459,35 +1511,110 @@
       return;
     }
     const media = dom.localMediaEl;
-    const t = media.currentTime || 0;
+    // 自分の声は「聞こえている位置」からマイク解析遅延ぶん前の音に合わせて歌ったものとみなす
+    const t = getAudibleGuideTime() - getMicAnalysisDelay();
     const tl = state.userTimeline;
-    if (tl.length && t < tl[tl.length - 1].t - 0.05) tl.length = 0; // 巻き戻し検出
+    if (tl.length && t < tl[tl.length - 1].t - 0.05) {
+      tl.length = 0; // 巻き戻し検出
+      state.calibSamples = [];
+    }
 
-    const guideMidi = getGuideMidiAt(t);
+    const guideNow = getGuideMidiAt(t);
     let displayMidi = midi;
     let hit = false;
-    if (midi !== null && guideMidi !== null) {
-      // オクターブ違い(男女キー差)はお手本のオクターブへ寄せて判定・表示
-      const octaveShift = Math.round((midi - guideMidi) / 12) * 12;
-      displayMidi = midi - octaveShift;
-      hit = Math.abs(displayMidi - guideMidi) <= GUIDE_HIT_TOLERANCE;
+    if (midi !== null) {
+      const m = matchGuideAt(t, midi);
+      if (m) {
+        displayMidi = m.shifted;
+        hit = m.diff <= GUIDE_HIT_TOLERANCE;
+      }
     }
     state.guideLiveMidi = displayMidi;
     state.guideCurrentHit = hit;
 
     if (!media.paused) {
-      if (guideMidi !== null) {
+      if (guideNow !== null) {
         state.guideScore.total += 1;
         if (hit) state.guideScore.hits += 1;
       }
       tl.push({ t, midi: displayMidi, hit });
       const pastLimit = t - 8;
       while (tl.length && tl[0].t < pastLimit) tl.shift();
+      if (midi !== null) {
+        const cs = state.calibSamples;
+        cs.push({ t, midi });
+        while (cs.length && cs[0].t < t - 40) cs.shift();
+      }
     }
     updateGuideScoreUI();
   }
 
+  function setGuideOffset(ms, persist = true) {
+    const v = Math.max(-500, Math.min(500, Math.round(Number(ms) || 0)));
+    state.guideOffsetMs = v;
+    if (persist) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.GUIDE_OFFSET, String(v));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (dom.guideOffsetSlider) dom.guideOffsetSlider.value = String(v);
+    if (dom.guideOffsetValue) dom.guideOffsetValue.textContent = `${v > 0 ? '+' : ''}${v}ms`;
+    state.userTimeline = [];
+    state.calibSamples = [];
+    if (!state.micActive) drawPitchCanvas();
+  }
+
+  /**
+   * 直近に歌った声とお手本の一致率が最大になる時間ずれを探して補正する。
+   * Bluetooth イヤホンなどブラウザが把握できない遅延や、解析のずれをまとめて吸収する。
+   */
+  function autoCalibrateGuideOffset() {
+    const samples = state.calibSamples.filter((s) => getGuideMidiAt(s.t) !== null || getGuideMidiAt(s.t + 0.2) !== null);
+    if (state.calibSamples.length < 150) {
+      showToast('マイクONで、お手本に合わせて15秒以上歌ってから押してください。', 'info');
+      return;
+    }
+    const score = (lagSec) => {
+      let hits = 0;
+      let total = 0;
+      for (const s of state.calibSamples) {
+        const m = matchGuideAt(s.t + lagSec, s.midi);
+        if (!m) continue;
+        total += 1;
+        if (m.diff <= GUIDE_HIT_TOLERANCE) hits += 1;
+      }
+      return total >= 60 ? hits / total : 0;
+    };
+    let bestLag = 0;
+    let bestScore = score(0);
+    const base = bestScore;
+    for (let lagMs = -600; lagMs <= 600; lagMs += 20) {
+      const sc = score(lagMs / 1000);
+      if (sc > bestScore + 1e-6) {
+        bestScore = sc;
+        bestLag = lagMs;
+      }
+    }
+    if (samples.length < 60 || bestScore < 0.2) {
+      showToast('歌声とお手本の一致が少なく、ずれを判定できませんでした。サビなどはっきり歌う部分で試してください。', 'error');
+      return;
+    }
+    if (bestLag === 0 || bestScore - base < 0.03) {
+      showToast(`ずれは検出されませんでした（一致率 ${Math.round(base * 100)}%）。`, 'info');
+      return;
+    }
+    // 声(t)がお手本(t+lag)と合う → お手本時間軸を lag だけ進める（補正値を lag 減らす）
+    setGuideOffset(state.guideOffsetMs - bestLag);
+    showToast(
+      `タイミングを ${bestLag > 0 ? '' : '+'}${-bestLag}ms 補正しました（一致率 ${Math.round(base * 100)}% → ${Math.round(bestScore * 100)}%）。`,
+      'success'
+    );
+  }
+
   function updatePitchOverlay() {
+    if (dom.guideSyncRow) dom.guideSyncRow.hidden = !isGuideActive();
     if (!dom.pitchOverlay) return;
     dom.pitchOverlay.classList.toggle('hidden', state.micActive || isGuideActive());
   }
@@ -1517,7 +1644,8 @@
     if (!(dt > 0 && dt < 1)) return null;
     const frames = obj.frames.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : null));
     if (!frames.some((v) => v !== null)) return null;
-    return { dt, frames };
+    const t0 = Number(obj.t0);
+    return Number.isFinite(t0) && t0 >= 0 && t0 < 1 ? { dt, t0, frames } : { dt, frames };
   }
 
   function isCloudConfigured() {
@@ -3408,7 +3536,7 @@
   /** お手本音程バー（過去〜未来）＋ 再生時刻に紐付いた自分の声の軌跡 */
   function drawGuideLayer(ctx, geo) {
     const { w, gutterLeft, rightPad, playheadX, plotHeight, rangeMin, rangeMax, midiToY } = geo;
-    const tNow = dom.localMediaEl.currentTime || 0;
+    const tNow = getAudibleGuideTime();
     const pxPerSec = (w - rightPad - playheadX) / GUIDE_FUTURE_SEC;
     const pastSec = (playheadX - gutterLeft) / pxPerSec;
     const tStart = tNow - pastSec;
@@ -4276,6 +4404,15 @@
       );
     });
 
+    // Guide timing offset (manual slider & auto calibration)
+    if (dom.guideOffsetSlider) {
+      dom.guideOffsetSlider.addEventListener('input', (e) => setGuideOffset(e.target.value, false));
+      dom.guideOffsetSlider.addEventListener('change', (e) => setGuideOffset(e.target.value, true));
+    }
+    if (dom.guideAutoSyncBtn) {
+      dom.guideAutoSyncBtn.addEventListener('click', autoCalibrateGuideOffset);
+    }
+
     // Guide pitch bar rendering hooks
     dom.localMediaEl.addEventListener('play', () => {
       if (dom.localMediaEl.currentTime < 0.3) resetGuideScore();
@@ -4553,6 +4690,7 @@
     renderHistory();
     refreshLocalTracksList();
     renderCloudLibrary();
+    setGuideOffset(state.guideOffsetMs, false);
     if (state.googleClientId) {
       loadGisScript().catch(() => {}); // ログインポップアップをクリック直後に開けるよう先読み
     }

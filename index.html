@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218d" />
+  <meta name="build-version" content="20261218e" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218d" />
+  <link rel="stylesheet" href="./styles.css?v=20261218e" />
 </head>
 <body>
   <div class="app-shell">
@@ -147,6 +147,12 @@
               マイクを ON にするとリアルタイムで音程の軌跡が表示されます<br />
               （ローカル音源を「🎯 お手本解析」するとお手本音程バーも表示されます）
             </div>
+          </div>
+          <div id="guideSyncRow" class="guide-sync-row" hidden>
+            <label for="guideOffsetSlider" class="guide-sync-label" title="お手本バーと聞こえる音のずれを補正します（Bluetoothイヤホン等の遅延用）">⏱ タイミング補正</label>
+            <input id="guideOffsetSlider" type="range" min="-500" max="500" step="10" value="0" />
+            <span id="guideOffsetValue" class="guide-sync-value">0ms</span>
+            <button id="guideAutoSyncBtn" type="button" class="btn btn-xs btn-secondary" title="マイクONで15秒以上歌った後に押すと、歌声とお手本が最も合うずれを自動で探します">🎯 自動補正</button>
           </div>
         </div>
       </section>
@@ -645,6 +651,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218d"></script>
+  <script src="./app.js?v=20261218e"></script>
 </body>
 </html>

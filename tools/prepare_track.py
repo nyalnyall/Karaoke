@@ -110,7 +110,8 @@ def analyze_pitch(vocal_path: Path) -> dict:
 
     voiced = sum(1 for v in cleaned if v is not None)
     print(f"    フレーム数 {len(cleaned)} / 有声 {voiced} ({(voiced / max(1, len(cleaned))) * 100:.0f}%)")
-    return {"dt": DT, "frames": cleaned}
+    # t0: frames[i] は時刻 t0 + i*DT を中心とする窓（frame_length=2048 の中心）の音程
+    return {"dt": DT, "t0": round(1024 / sr, 4), "frames": cleaned}
 
 
 def main() -> None:

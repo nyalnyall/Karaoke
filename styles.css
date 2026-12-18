@@ -377,6 +377,32 @@ input {
   background: rgba(0, 229, 255, 0.08);
 }
 
+.guide-sync-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.guide-sync-row input[type='range'] {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.guide-sync-label {
+  white-space: nowrap;
+}
+
+.guide-sync-value {
+  min-width: 52px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
 .cloud-help {
   font-size: 0.76rem;
   color: var(--text-secondary);
