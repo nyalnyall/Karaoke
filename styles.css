@@ -2638,3 +2638,76 @@ details.acc-mini .cloud-help {
 .video-wrapper:has(.lyrics-overlay.karaoke:not([hidden])) .local-poster-disc {
   transform: scale(0.75);
 }
+
+/* ---------- 歌詞のずれ調整 ---------- */
+.lyrics-sync-controls {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.lyrics-sync-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lyrics-sync-row .range-input {
+  flex: 1;
+}
+
+.lyrics-sync-label {
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  margin-right: auto;
+}
+
+.lyrics-sync-row .btn {
+  min-width: 42px;
+}
+
+.lyrics-offset-input {
+  flex: 0 0 76px;
+  width: 76px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  padding: 5px 6px;
+  -moz-appearance: textfield;
+}
+
+.lyrics-offset-input::-webkit-outer-spin-button,
+.lyrics-offset-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.lyrics-offset-range {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 連打してもダブルタップ拡大しない */
+button,
+.btn,
+.seg-btn,
+input[type='range'],
+summary {
+  touch-action: manipulation;
+}
+
+/* iOS は 16px 未満の入力欄をタップすると画面が拡大されるため */
+@media (max-width: 1024px) {
+  .text-input,
+  .lyrics-offset-input {
+    font-size: 16px;
+  }
+}

@@ -288,7 +288,9 @@
     lyricsMeta: document.getElementById('lyricsMeta'),
     lyricsSourceInfo: document.getElementById('lyricsSourceInfo'),
     lyricsSyncControls: document.getElementById('lyricsSyncControls'),
-    lyricsOffsetValue: document.getElementById('lyricsOffsetValue'),
+    lyricsOffsetInput: document.getElementById('lyricsOffsetInput'),
+    lyricsOffsetSlider: document.getElementById('lyricsOffsetSlider'),
+    lyricsOffsetRange: document.getElementById('lyricsOffsetRange'),
     lyricsOtherBtn: document.getElementById('lyricsOtherBtn'),
     lyricsClearBtn: document.getElementById('lyricsClearBtn'),
     lyricsView: document.getElementById('lyricsView'),
@@ -1371,7 +1373,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218n');
+        worker = new Worker('./pitchWorker.js?v=20261218o');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -3238,19 +3240,67 @@
       title.textContent = `${r.trackName} / ${r.artistName}`;
       const sub = document.createElement('span');
       sub.className = 'lyrics-result-sub';
-      const diff = dur > 0 && r.duration ? ` (${r.duration - dur >= 0 ? '+' : ''}${Math.round(r.duration - dur)}秒)` : '';
+      const off = defaultLyricsOffset(r);
+      const diff =
+        dur > 0 && r.duration
+          ? ` (${r.duration - dur >= 0 ? '+' : ''}${Math.round(r.duration - dur)}秒${off ? ` → ずれ ${formatLyricsOffset(off)}` : ''})`
+          : '';
       sub.textContent = r.duration ? `${formatMediaTime(r.duration)}${diff}` : '';
       const tag = document.createElement('span');
       tag.className = 'lyrics-tag' + (r.syncedLyrics ? '' : ' plain');
       tag.textContent = r.syncedLyrics ? '時間同期' : '歌詞のみ';
       btn.append(title, sub, tag);
       btn.addEventListener('click', () => {
-        selectLyrics(r);
+        selectLyricsWithDefaultOffset(r);
         list.hidden = true;
       });
       list.appendChild(btn);
     });
     list.hidden = false;
+  }
+
+  const LYRICS_OFFSET_LIMIT = 300;
+
+  function formatLyricsOffset(v) {
+    return `${v >= 0 ? '+' : ''}${v.toFixed(1)}秒`;
+  }
+
+  /**
+   * 候補の歌詞データと再生中の動画の長さの差を、初期のずれとして使う
+   * （例: 歌詞が動画より37秒短い＝MVの前奏などが長い → +37秒 遅らせる）
+   */
+  function defaultLyricsOffset(r) {
+    const dur = getPlaybackDurationSec();
+    if (!(dur > 0) || !r || !r.duration || !r.syncedLyrics) return 0;
+    const d = Math.round((dur - r.duration) * 10) / 10;
+    return Math.abs(d) >= 1 ? Math.max(-LYRICS_OFFSET_LIMIT, Math.min(LYRICS_OFFSET_LIMIT, d)) : 0;
+  }
+
+  function selectLyricsWithDefaultOffset(r) {
+    const off = defaultLyricsOffset(r);
+    selectLyrics(r, off);
+    if (off) showToast(`動画との長さの差から、歌詞のずれを ${formatLyricsOffset(off)} に設定しました。必要なら微調整してください。`, 'info');
+  }
+
+  /** recenter: スライダーの中心（±10秒の範囲）を今の値に合わせ直す */
+  function updateLyricsOffsetUI(recenter) {
+    const v = state.lyricsOffset;
+    if (document.activeElement !== dom.lyricsOffsetInput) dom.lyricsOffsetInput.value = v.toFixed(1);
+    if (recenter) {
+      const center = Math.round(v);
+      dom.lyricsOffsetSlider.min = String(center - 10);
+      dom.lyricsOffsetSlider.max = String(center + 10);
+      dom.lyricsOffsetRange.textContent = `${formatLyricsOffset(center - 10).replace('.0', '')} 〜 ${formatLyricsOffset(center + 10).replace('.0', '')}`;
+    }
+    dom.lyricsOffsetSlider.value = String(v);
+  }
+
+  function setLyricsOffset(v, { recenter = true } = {}) {
+    if (!state.lyrics) return;
+    state.lyricsOffset = Math.max(-LYRICS_OFFSET_LIMIT, Math.min(LYRICS_OFFSET_LIMIT, Math.round(Number(v) * 10) / 10 || 0));
+    updateLyricsOffsetUI(recenter);
+    persistCurrentLyrics();
+    updateLyricsSync(true);
   }
 
   function selectLyrics(r, offset = 0, persist = true) {
@@ -3306,7 +3356,7 @@
     dom.lyricsSourceInfo.textContent = `${L.trackName} / ${L.artistName}${L.synced ? '（時間同期）' : '（歌詞のみ）'}`;
     dom.lyricsSourceInfo.title = dom.lyricsSourceInfo.textContent;
     dom.lyricsSyncControls.hidden = !L.synced;
-    dom.lyricsOffsetValue.textContent = `${state.lyricsOffset >= 0 ? '+' : ''}${state.lyricsOffset.toFixed(1)}秒`;
+    updateLyricsOffsetUI(true);
     dom.lyricsOtherBtn.hidden = !(state.lyricsResults && state.lyricsResults.length > 1);
     dom.lyricsView.innerHTML = '';
     if (L.synced) {
@@ -3638,7 +3688,7 @@
         showToast('歌詞が見つかりませんでした。曲名やアーティスト名を変えてお試しください。', 'info');
         return;
       }
-      selectLyrics(state.lyricsResults[0]);
+      selectLyricsWithDefaultOffset(state.lyricsResults[0]);
       renderLyricsResults();
       dom.lyricsResults.hidden = state.lyricsResults.length <= 1;
       showToast(`歌詞を表示しました（候補 ${state.lyricsResults.length} 件）。違う場合は候補から選んでください。`, 'success');
@@ -3697,11 +3747,21 @@
     dom.lyricsMeta.addEventListener('click', (e) => {
       const b = e.target.closest('[data-lyrics-offset]');
       if (!b || !state.lyrics) return;
-      state.lyricsOffset = Math.round((state.lyricsOffset + Number(b.dataset.lyricsOffset)) * 10) / 10;
-      dom.lyricsOffsetValue.textContent = `${state.lyricsOffset >= 0 ? '+' : ''}${state.lyricsOffset.toFixed(1)}秒`;
-      persistCurrentLyrics();
-      updateLyricsSync(true);
+      setLyricsOffset(state.lyricsOffset + Number(b.dataset.lyricsOffset));
     });
+    // 直接入力（確定時）とスライダー（±10秒の微調整）
+    dom.lyricsOffsetInput.addEventListener('change', () => {
+      const v = Number(String(dom.lyricsOffsetInput.value).replace('＋', '+').replace(/[−ー－]/g, '-'));
+      if (Number.isFinite(v)) setLyricsOffset(v);
+      else updateLyricsOffsetUI(false);
+    });
+    dom.lyricsOffsetInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') dom.lyricsOffsetInput.blur();
+    });
+    dom.lyricsOffsetSlider.addEventListener('input', () => {
+      setLyricsOffset(Number(dom.lyricsOffsetSlider.value), { recenter: false });
+    });
+    dom.lyricsOffsetSlider.addEventListener('change', () => updateLyricsOffsetUI(true));
     dom.lyricsOverlayToggle.checked = state.lyricsOverlayEnabled;
     dom.lyricsOverlayToggle.addEventListener('change', (e) => {
       state.lyricsOverlayEnabled = e.target.checked;

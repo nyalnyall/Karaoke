@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#090c14" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218n" />
+  <meta name="build-version" content="20261218o" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218n" />
+  <link rel="stylesheet" href="./styles.css?v=20261218o" />
 </head>
 <body>
   <div class="app-shell">
@@ -401,11 +401,21 @@
               <div id="lyricsResults" class="lyrics-results" hidden></div>
               <div id="lyricsMeta" class="lyrics-meta" hidden>
                 <span id="lyricsSourceInfo" class="lyrics-source-info"></span>
-                <span id="lyricsSyncControls" class="lyrics-sync-controls">
-                  <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="-0.5" title="歌詞を早める">−0.5秒</button>
-                  <span id="lyricsOffsetValue" class="lyrics-offset-value">±0.0秒</span>
-                  <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="0.5" title="歌詞を遅らせる">＋0.5秒</button>
-                </span>
+                <div id="lyricsSyncControls" class="lyrics-sync-controls">
+                  <div class="lyrics-sync-row">
+                    <span class="lyrics-sync-label" title="＋で歌詞を遅らせる / −で早める">⏱ ずれ</span>
+                    <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="-1" title="1秒早める">−1</button>
+                    <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="-0.1" title="0.1秒早める">−0.1</button>
+                    <input id="lyricsOffsetInput" type="number" step="0.1" min="-300" max="300" class="text-input lyrics-offset-input" value="0.0" aria-label="歌詞のずれ（秒）" title="秒数を直接入力（＋で遅らせる）" autocomplete="off" />
+                    <span class="lyrics-sync-unit">秒</span>
+                    <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="0.1" title="0.1秒遅らせる">＋0.1</button>
+                    <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="1" title="1秒遅らせる">＋1</button>
+                  </div>
+                  <div class="lyrics-sync-row">
+                    <input id="lyricsOffsetSlider" type="range" min="-10" max="10" step="0.1" value="0" class="range-input range-cyan" aria-label="歌詞のずれの微調整" />
+                    <span id="lyricsOffsetRange" class="lyrics-offset-range">−10 〜 +10秒</span>
+                  </div>
+                </div>
                 <button id="lyricsOtherBtn" type="button" class="btn btn-xs btn-outline">他の候補</button>
                 <button id="lyricsClearBtn" type="button" class="btn btn-xs btn-danger-outline" title="この曲の歌詞の紐付けを解除">解除</button>
               </div>
@@ -689,6 +699,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218n"></script>
+  <script src="./app.js?v=20261218o"></script>
 </body>
 </html>
