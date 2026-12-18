@@ -353,6 +353,8 @@
     cancelSettingsBtn: document.getElementById('cancelSettingsBtn'),
     clearSettingsBtn: document.getElementById('clearSettingsBtn'),
     ytApiKeyInput: document.getElementById('ytApiKeyInput'),
+    shareConfigImportInput: document.getElementById('shareConfigImportInput'),
+    importShareConfigBtn: document.getElementById('importShareConfigBtn'),
     toggleApiKeyVisBtn: document.getElementById('toggleApiKeyVisBtn'),
     gasUrlInput: document.getElementById('gasUrlInput'),
     gasUrlWarning: document.getElementById('gasUrlWarning'),
@@ -1373,7 +1375,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218o');
+        worker = new Worker('./pitchWorker.js?v=20261218p');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -5857,7 +5859,37 @@
     const hash = window.location.hash || '';
     if (!hash.startsWith('#cfg=')) return;
     try {
-      const encoded = hash.slice(5);
+      applySharedConfigPayload(hash.slice(5));
+    } finally {
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    }
+  }
+
+  /** 設定共有URL（…#cfg=xxx）を貼り付けて取り込む（ホーム画面アプリはURLを開けないため） */
+  function handleImportShareConfig() {
+    const raw = (dom.shareConfigImportInput.value || '').trim();
+    const m = raw.match(/#cfg=([A-Za-z0-9+/=_-]+)/);
+    if (!m) {
+      showToast('「#cfg=」を含む設定共有URLを貼り付けてください。', 'error');
+      return;
+    }
+    if (applySharedConfigPayload(m[1])) {
+      dom.shareConfigImportInput.value = '';
+      openSettingsModal(); // 入力欄に取り込んだ値を反映（保存は取り込み時に完了）
+      updateGasStatusUI();
+      renderLocalTracks();
+      renderCloudLibrary();
+      if (state.gasUrl) {
+        syncFromGas(true);
+        fetchLibrary(true);
+      }
+    }
+  }
+
+  function applySharedConfigPayload(encoded) {
+    try {
       const parsed = JSON.parse(decodeUtf8Base64(encoded));
       if (parsed && typeof parsed === 'object') {
         if (typeof parsed.ytApiKey === 'string') {
@@ -5880,15 +5912,13 @@
           setGoogleClientId(parsed.googleClientId.trim());
         }
         showToast('共有リンクから設定を読み込みました。', 'success');
+        return true;
       }
     } catch (err) {
       console.warn('Failed to parse #cfg hash:', err);
       showToast('共有リンクの設定データの読み込みに失敗しました。', 'error');
-    } finally {
-      if (window.history && typeof window.history.replaceState === 'function') {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      }
     }
+    return false;
   }
 
   async function handleCopyShareConfig() {
@@ -5913,7 +5943,42 @@
     window.prompt('以下のURLをコピーして別端末で開いてください（他人に共有しないでください）:', shareUrl);
   }
 
-  function openSettingsModal() {
+  /* ---- 「戻る」操作でページを離れず、開いているシート・設定画面を閉じる ---- */
+  const backGuard = { depth: 0, closing: false };
+
+  function pushBackLayer() {
+    try {
+      window.history.pushState({ gkLayer: Date.now() }, '');
+      backGuard.depth += 1;
+    } catch {
+      // ignore
+    }
+  }
+
+  /** UI 操作で閉じたときは、積んだ履歴を1つ消費する */
+  function popBackLayer() {
+    if (backGuard.depth > 0 && !backGuard.closing) {
+      backGuard.depth -= 1;
+      backGuard.closing = true;
+      window.history.back();
+    }
+  }
+
+  window.addEventListener('popstate', () => {
+    if (backGuard.closing) {
+      backGuard.closing = false;
+      return;
+    }
+    if (backGuard.depth > 0) backGuard.depth -= 1;
+    if (!dom.settingsModal.hidden) {
+      closeSettingsModal(true);
+    } else if (ui.sheetOpen) {
+      setDockOpen(false, true);
+    }
+  });
+
+  function openSettingsModal(opts) {
+    if (dom.settingsModal.hidden && !(opts && opts.reuseLayer === true)) pushBackLayer();
     dom.ytApiKeyInput.value = state.ytApiKey;
     dom.gasUrlInput.value = state.gasUrl;
     dom.googleClientIdInput.value = state.googleClientId;
@@ -5922,8 +5987,10 @@
     dom.settingsModal.hidden = false;
   }
 
-  function closeSettingsModal() {
+  function closeSettingsModal(fromBack = false) {
+    if (dom.settingsModal.hidden) return;
     dom.settingsModal.hidden = true;
+    if (fromBack !== true) popBackLayer();
     dom.ytApiKeyInput.type = 'password';
     dom.toggleApiKeyVisBtn.textContent = '表示';
   }
@@ -6315,6 +6382,7 @@
     dom.testGasBtn.addEventListener('click', handleTestGasConnection);
     dom.gasUrlInput.addEventListener('input', () => validateGasUrlInput(dom.gasUrlInput.value));
     dom.copyShareConfigBtn.addEventListener('click', handleCopyShareConfig);
+    dom.importShareConfigBtn.addEventListener('click', handleImportShareConfig);
 
     dom.toggleApiKeyVisBtn.addEventListener('click', () => {
       const isHidden = dom.ytApiKeyInput.type === 'password';
@@ -6379,8 +6447,11 @@
     }
   }
 
-  function setDockOpen(open) {
+  function setDockOpen(open, fromBack = false) {
+    const was = ui.sheetOpen;
     ui.sheetOpen = !!open && isCompactLayout();
+    if (!was && ui.sheetOpen) pushBackLayer();
+    else if (was && !ui.sheetOpen && !fromBack) popBackLayer();
     document.body.classList.toggle('dock-open', ui.sheetOpen);
     const backdrop = document.getElementById('dockBackdrop');
     if (backdrop) backdrop.hidden = !ui.sheetOpen;
@@ -6420,8 +6491,13 @@
         const btn = e.target.closest('.dock-nav-btn');
         if (!btn) return;
         if (btn.dataset.action === 'settings') {
-          closeDockIfCompact();
-          dom.openSettingsBtn.click();
+          if (ui.sheetOpen) {
+            // シート用に積んだ「戻る」履歴を設定画面にそのまま引き継ぐ
+            setDockOpen(false, true);
+            openSettingsModal({ reuseLayer: true });
+          } else {
+            openSettingsModal();
+          }
           return;
         }
         const panel = btn.dataset.panel;

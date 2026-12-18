@@ -2711,3 +2711,20 @@ summary {
     font-size: 16px;
   }
 }
+
+/* 画面の端で全体が動く（バウンス）・引っ張って再読み込み を抑止 */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+.share-import-row {
+  margin-top: 8px;
+}
+
+/* ホーム画面アプリ（全画面）では上部ステータスバーの下に余白 */
+@media (display-mode: standalone) {
+  .app-shell {
+    padding-top: calc(8px + var(--safe-top));
+  }
+}
