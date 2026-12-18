@@ -621,27 +621,42 @@
     updateNowPlayingUI();
     restoreLyricsForCurrentSong();
     mountOrLoadPlayer(song.videoId);
+    closeDockIfCompact();
+  }
+
+  /** アイコン＋ラベルのボタン表示（狭い画面ではラベルを CSS で隠す） */
+  function setBtnLabel(btn, icon, label) {
+    if (!btn) return;
+    btn.textContent = '';
+    const i = document.createElement('span');
+    i.className = 'bi';
+    i.textContent = icon;
+    const l = document.createElement('span');
+    l.className = 'bl';
+    l.textContent = label;
+    btn.append(i, l);
+    btn.title = label;
   }
 
   function updateNowPlayingUI() {
     if (state.playerMode === 'local' && state.currentLocalTrack) {
       dom.nowPlayingMeta.textContent = `📁 ${state.currentLocalTrack.title}`;
       dom.favoriteCurrentBtn.classList.remove('favorited');
-      dom.favoriteCurrentBtn.textContent = '☆ お気に入り登録';
+      setBtnLabel(dom.favoriteCurrentBtn, '☆', 'お気に入り');
       return;
     }
 
     if (!state.currentSong) {
       dom.nowPlayingMeta.textContent = '曲が選択されていません';
       dom.favoriteCurrentBtn.classList.remove('favorited');
-      dom.favoriteCurrentBtn.textContent = '☆ お気に入り登録';
+      setBtnLabel(dom.favoriteCurrentBtn, '☆', 'お気に入り');
       return;
     }
 
     dom.nowPlayingMeta.textContent = `${state.currentSong.title}`;
     const isFav = state.favorites.some((f) => f.videoId === state.currentSong.videoId);
     dom.favoriteCurrentBtn.classList.toggle('favorited', isFav);
-    dom.favoriteCurrentBtn.textContent = isFav ? '★ お気に入り済' : '☆ お気に入り登録';
+    setBtnLabel(dom.favoriteCurrentBtn, isFav ? '★' : '☆', isFav ? 'お気に入り済' : 'お気に入り');
   }
 
   /* =========================================================================
@@ -1108,6 +1123,7 @@
       updateMobileBgmNotice();
       updateNowPlayingUI();
       restoreLyricsForCurrentSong();
+      closeDockIfCompact();
 
       if (state.bgmAudioCtx && state.bgmAudioCtx.state !== 'running' && state.bgmAudioCtx.state !== 'closed') {
         await state.bgmAudioCtx.resume().catch(() => {});
@@ -1334,7 +1350,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218i');
+        worker = new Worker('./pitchWorker.js?v=20261218j');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -3298,7 +3314,10 @@
       const el = idx >= 0 ? nodes[idx] : null;
       if (el && Date.now() - state.lyricsUserScrollAt > 4000) {
         const view = dom.lyricsView;
-        view.scrollTop = Math.max(0, el.offsetTop - view.offsetTop - view.clientHeight / 2 + el.clientHeight / 2);
+        if (view.clientHeight > 0) {
+          const delta = el.getBoundingClientRect().top - view.getBoundingClientRect().top;
+          view.scrollTop = Math.max(0, view.scrollTop + delta - view.clientHeight / 2 + el.clientHeight / 2);
+        }
       }
     }
     const cur = idx >= 0 ? L.synced[idx].text : '';
@@ -4246,12 +4265,12 @@
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       state.recorderChunks = [];
       dom.recToggleBtn.className = 'btn btn-rec-idle';
-      dom.recToggleBtn.textContent = '⏺ 録音';
+      setBtnLabel(dom.recToggleBtn, '⏺', '録音');
       showToast('録音を保存しました。', 'success');
     });
     state.recorder.start();
     dom.recToggleBtn.className = 'btn btn-rec-active';
-    dom.recToggleBtn.textContent = '⏹ 録音停止';
+    setBtnLabel(dom.recToggleBtn, '⏹', '録音停止');
     showToast('録音を開始しました。', 'info');
   }
 
@@ -4279,7 +4298,7 @@
   function updateMicUI(isOn) {
     dom.micToggleBtn.classList.toggle('btn-mic-on', isOn);
     dom.micToggleBtn.classList.toggle('btn-mic-off', !isOn);
-    dom.micToggleBtn.textContent = isOn ? '🎙️ マイク OFF にする' : '🎙️ マイク ON にする';
+    setBtnLabel(dom.micToggleBtn, '🎙️', isOn ? 'マイクをOFF' : 'マイクをON');
 
     dom.micStatusBadge.classList.toggle('status-on', isOn);
     dom.micStatusBadge.classList.toggle('status-off', !isOn);
@@ -4290,7 +4309,7 @@
     dom.recToggleBtn.disabled = !isOn;
     if (!isOn) {
       dom.recToggleBtn.className = 'btn btn-rec-idle';
-      dom.recToggleBtn.textContent = '⏺ 録音';
+      setBtnLabel(dom.recToggleBtn, '⏺', '録音');
     }
   }
 
@@ -4753,7 +4772,7 @@
       // ignore
     }
     if (dom.voiceStyleToggle) {
-      dom.voiceStyleToggle.textContent = state.voiceStyle === 'notes' ? '🎼 音符表示' : '〰 なめらか表示';
+      setBtnLabel(dom.voiceStyleToggle, state.voiceStyle === 'notes' ? '🎼' : '〰', state.voiceStyle === 'notes' ? '音符表示' : 'なめらか表示');
     }
     drawPitchCanvas();
   }
@@ -5933,6 +5952,136 @@
     });
   }
 
+  /* =========================================================================
+   * UI Shell: パネル（曲を探す / 歌詞 / ミキサー）の切替・スマホ用シート・アコーディオン
+   *   PC（幅 > 1024px）: 右カラムにタブ切替で常時表示
+   *   スマホ/タブレット: 縦画面は下部メニュー＋ボトムシート、横画面は右レール＋ドロワー
+   * ========================================================================= */
+  const UI_KEYS = { PANEL: 'gitkaraoke_dock_panel', ACC: 'gitkaraoke_acc_state' };
+  const DOCK_TITLES = { songs: '🎵 曲を探す', lyrics: '📝 歌詞', mixer: '🎛️ ミキサー' };
+  const ui = { panel: 'songs', sheetOpen: false, compactMq: null };
+
+  function isCompactLayout() {
+    return !!(ui.compactMq && ui.compactMq.matches);
+  }
+
+  function setDockPanel(panel) {
+    if (!DOCK_TITLES[panel]) panel = 'songs';
+    ui.panel = panel;
+    try {
+      localStorage.setItem(UI_KEYS.PANEL, panel);
+    } catch {
+      // ignore
+    }
+    document.querySelectorAll('.dock-nav-btn[data-panel]').forEach((b) => {
+      const active = b.dataset.panel === panel;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('.dock-panel').forEach((el) => {
+      el.hidden = el.dataset.panel !== panel;
+    });
+    const title = document.getElementById('dockSheetTitle');
+    if (title) title.textContent = DOCK_TITLES[panel];
+    if (panel === 'lyrics') {
+      // 表示された瞬間に現在行へスクロールさせる
+      state.lyricsIndex = -2;
+    }
+  }
+
+  function setDockOpen(open) {
+    ui.sheetOpen = !!open && isCompactLayout();
+    document.body.classList.toggle('dock-open', ui.sheetOpen);
+    const backdrop = document.getElementById('dockBackdrop');
+    if (backdrop) backdrop.hidden = !ui.sheetOpen;
+    document.querySelectorAll('.dock-nav-btn[data-panel]').forEach((b) => {
+      b.classList.toggle('sheet-current', ui.sheetOpen && b.dataset.panel === ui.panel);
+    });
+  }
+
+  function openDockPanel(panel) {
+    setDockPanel(panel);
+    if (isCompactLayout()) {
+      setDockOpen(true);
+    } else {
+      const nav = document.getElementById('dockNav');
+      if (nav && nav.getBoundingClientRect().top < 0) nav.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }
+
+  function closeDockIfCompact() {
+    if (ui.sheetOpen) setDockOpen(false);
+  }
+
+  function initUiShell() {
+    ui.compactMq = window.matchMedia('(max-width: 1024px)');
+    let saved = 'songs';
+    try {
+      saved = localStorage.getItem(UI_KEYS.PANEL) || 'songs';
+    } catch {
+      // ignore
+    }
+    setDockPanel(saved);
+    setDockOpen(false);
+
+    const nav = document.getElementById('dockNav');
+    if (nav) {
+      nav.addEventListener('click', (e) => {
+        const btn = e.target.closest('.dock-nav-btn');
+        if (!btn) return;
+        if (btn.dataset.action === 'settings') {
+          closeDockIfCompact();
+          dom.openSettingsBtn.click();
+          return;
+        }
+        const panel = btn.dataset.panel;
+        if (isCompactLayout() && ui.sheetOpen && ui.panel === panel) {
+          setDockOpen(false);
+        } else {
+          openDockPanel(panel);
+        }
+      });
+    }
+    document.querySelectorAll('[data-open-panel]').forEach((btn) => {
+      btn.addEventListener('click', () => openDockPanel(btn.dataset.openPanel));
+    });
+    const closeBtn = document.getElementById('dockCloseBtn');
+    if (closeBtn) closeBtn.addEventListener('click', () => setDockOpen(false));
+    const backdrop = document.getElementById('dockBackdrop');
+    if (backdrop) backdrop.addEventListener('click', () => setDockOpen(false));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && ui.sheetOpen && dom.settingsModal.hidden) setDockOpen(false);
+    });
+    const onLayoutChange = () => {
+      if (!isCompactLayout()) setDockOpen(false);
+      resizePitchCanvas();
+      drawPitchCanvas();
+    };
+    if (ui.compactMq.addEventListener) ui.compactMq.addEventListener('change', onLayoutChange);
+    else if (ui.compactMq.addListener) ui.compactMq.addListener(onLayoutChange);
+    window.addEventListener('orientationchange', () => setTimeout(onLayoutChange, 250));
+
+    // アコーディオンの開閉状態を記憶
+    let accState = {};
+    try {
+      accState = JSON.parse(localStorage.getItem(UI_KEYS.ACC) || '{}') || {};
+    } catch {
+      accState = {};
+    }
+    document.querySelectorAll('details.acc[data-acc]').forEach((d) => {
+      const key = d.dataset.acc;
+      if (typeof accState[key] === 'boolean') d.open = accState[key];
+      d.addEventListener('toggle', () => {
+        accState[key] = d.open;
+        try {
+          localStorage.setItem(UI_KEYS.ACC, JSON.stringify(accState));
+        } catch {
+          // ignore
+        }
+      });
+    });
+  }
+
   function init() {
     document.body.classList.toggle('no-guide', !FEATURE_GUIDE);
     // ビルドバージョンをフッターに表示
@@ -5990,6 +6139,7 @@
     renderCloudLibrary();
     setGuideOffset(state.guideOffsetMs, false);
     applyVoiceStyle(state.voiceStyle);
+    initUiShell();
     if (state.googleClientId) {
       loadGisScript().catch(() => {}); // ログインポップアップをクリック直後に開けるよう先読み
     }

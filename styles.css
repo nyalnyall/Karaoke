@@ -1787,3 +1787,740 @@ input {
 [hidden] {
   display: none !important;
 }
+
+/* =========================================================================
+ * Layout v2: ステージ常時表示 + パネル（曲を探す / 歌詞 / ミキサー）切替
+ *   PC: 右カラムにタブ / スマホ縦: 下部メニュー＋ボトムシート / スマホ横: 右レール＋ドロワー
+ * ========================================================================= */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --nav-h: 58px;
+  --rail-w: 66px;
+}
+
+.btn .bi {
+  line-height: 1;
+}
+
+.btn-icon-sm {
+  padding: 6px 10px;
+}
+
+.topbar {
+  padding: 8px 14px;
+}
+
+.topbar-warning {
+  padding: 4px 10px;
+  font-size: 0.74rem;
+  cursor: help;
+}
+
+/* Player */
+.player-card {
+  padding: 12px;
+}
+
+.now-playing-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+
+.now-playing-row .now-playing-meta {
+  flex: 1;
+  max-width: none;
+  font-size: 0.86rem;
+}
+
+.placeholder-open-btn {
+  margin-top: 12px;
+}
+
+.local-transport-panel {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.local-options-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.local-options-row .vocal-mode-row {
+  flex: 1 1 240px;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.local-options-row .vocal-mode-seg {
+  min-width: 0;
+}
+
+.local-options-row .seg-btn {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.local-options-row .key-row {
+  flex: 0 1 auto;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.key-value {
+  min-width: 64px;
+  text-align: center;
+}
+
+.player-controls {
+  margin-top: 10px;
+  gap: 8px;
+}
+
+.mic-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* PC: 動画が大きすぎて音程バーが画面外に出ないよう高さを制限（余白は黒帯） */
+@media (min-width: 1025px) {
+  .video-wrapper {
+    max-height: max(260px, calc(100vh - 560px));
+  }
+}
+
+/* Pitch */
+.pitch-card {
+  padding: 12px;
+}
+
+.pitch-header {
+  margin-bottom: 8px;
+  gap: 8px;
+}
+
+.pitch-title-group {
+  flex-wrap: wrap;
+}
+
+/* Dock nav (PC ではカード上部のタブ) */
+.console-column {
+  position: sticky;
+  top: 14px;
+  max-height: calc(100vh - 28px);
+  gap: 10px;
+}
+
+.dock-nav {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  flex: 0 0 auto;
+}
+
+.dock-nav-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: var(--radius-md);
+  padding: 9px 6px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: inherit;
+  transition: background 0.15s ease, color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dock-nav-btn:hover {
+  color: var(--text-primary);
+}
+
+.dock-nav-btn.active {
+  background: linear-gradient(135deg, rgba(0, 229, 255, 0.16), rgba(139, 92, 246, 0.22));
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.35);
+}
+
+.dock-nav-settings {
+  display: none;
+}
+
+.dock-sheet {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 12px;
+  overflow: hidden;
+}
+
+.dock-sheet-head {
+  display: none;
+}
+
+.dock-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+
+.dock-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dock-body .song-list {
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+}
+
+.dock-body .lyrics-view {
+  max-height: calc(100vh - 290px);
+  min-height: 180px;
+}
+
+.dock-body .mic-notice {
+  margin-bottom: 0;
+  font-size: 0.74rem;
+}
+
+.dock-backdrop {
+  display: none;
+}
+
+/* 曲リストのサブタブ: 横スクロールのチップ */
+.tabs-bar {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 0 0 auto;
+}
+
+.tabs-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-btn {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  padding: 7px 10px;
+}
+
+/* Accordion */
+details.acc {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+}
+
+details.acc > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 12px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+details.acc > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.acc > summary::after {
+  content: '▾';
+  margin-left: auto;
+  color: var(--text-secondary);
+  transition: transform 0.2s ease;
+}
+
+details.acc[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+details.acc > summary .latency-badge {
+  margin-left: auto;
+}
+
+details.acc > summary:has(.latency-badge)::after {
+  margin-left: 4px;
+}
+
+details.acc[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.acc-body {
+  padding: 12px;
+}
+
+.acc-body.latency-panel {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+}
+
+.acc-body .eq-section {
+  margin-top: 14px;
+}
+
+details.acc-mini {
+  background: transparent;
+}
+
+details.acc-mini > summary {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+details.acc-mini .cloud-help {
+  margin: 0;
+  padding: 8px 10px;
+}
+
+/* ---------- コンパクト（スマホ・タブレット） ---------- */
+@media (max-width: 1024px) {
+  .app-shell {
+    padding: calc(8px + var(--safe-top)) calc(10px + var(--safe-right)) calc(var(--nav-h) + 16px + var(--safe-bottom)) calc(10px + var(--safe-left));
+    gap: 10px;
+  }
+
+  .main-grid {
+    gap: 10px;
+  }
+
+  .stage-column {
+    gap: 10px;
+  }
+
+  .console-column {
+    position: static;
+    max-height: none;
+  }
+
+  .topbar {
+    padding: 6px 10px;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+
+  .brand {
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .brand-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    font-size: 1rem;
+  }
+
+  .brand-title {
+    font-size: 1rem;
+  }
+
+  .brand-sub,
+  .topbar-warning .warn-text,
+  #openSettingsBtn {
+    display: none;
+  }
+
+  .topbar-warning {
+    width: auto;
+    padding: 3px 8px;
+  }
+
+  .status-pill {
+    font-size: 0.68rem;
+    padding: 3px 8px;
+  }
+
+  /* 下部メニュー */
+  .dock-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 42;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+    padding: 4px calc(6px + var(--safe-right)) calc(4px + var(--safe-bottom)) calc(6px + var(--safe-left));
+    border-radius: 0;
+    border-width: 1px 0 0;
+    background: rgba(13, 17, 29, 0.94);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  .dock-nav-btn {
+    flex-direction: column;
+    gap: 1px;
+    padding: 6px 2px;
+    min-height: calc(var(--nav-h) - 8px);
+    font-size: 0.7rem;
+  }
+
+  .dock-nav-btn .dn-icon {
+    font-size: 1.2rem;
+    line-height: 1.1;
+  }
+
+  /* コンパクト時はシートを開いている項目だけ強調 */
+  .dock-nav-btn.active {
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-secondary);
+  }
+
+  .dock-nav-btn.sheet-current {
+    background: linear-gradient(135deg, rgba(0, 229, 255, 0.16), rgba(139, 92, 246, 0.22));
+    color: #fff;
+  }
+
+  .dock-nav-settings {
+    display: flex;
+  }
+
+  /* ボトムシート */
+  .dock-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--nav-h) + var(--safe-bottom));
+    height: min(74vh, 680px);
+    height: min(74dvh, 680px);
+    z-index: 41;
+    border-radius: 18px 18px 0 0;
+    padding: 6px calc(12px + var(--safe-right)) 10px calc(12px + var(--safe-left));
+    border-bottom: 0;
+    transform: translateY(105%);
+    visibility: hidden;
+    transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.26s;
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.55);
+  }
+
+  body.dock-open .dock-sheet {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s;
+  }
+
+  .dock-sheet-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: relative;
+    padding: 10px 0 8px;
+    flex: 0 0 auto;
+  }
+
+  .dock-sheet-head .card-title {
+    flex: 1;
+  }
+
+  .dock-grip {
+    position: absolute;
+    top: 2px;
+    left: 50%;
+    width: 40px;
+    height: 4px;
+    margin-left: -20px;
+    border-radius: 999px;
+    background: var(--border-strong);
+  }
+
+  .dock-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgba(3, 6, 12, 0.45);
+  }
+
+  .dock-body .lyrics-view {
+    max-height: none;
+    min-height: 160px;
+    flex: 1 1 auto;
+  }
+
+  .dock-panel.lyrics-card:not([hidden]) {
+    min-height: 100%;
+  }
+
+  .toast-container {
+    left: 12px;
+    right: 12px;
+    bottom: calc(var(--nav-h) + 12px + var(--safe-bottom));
+    max-width: none;
+    align-items: center;
+  }
+}
+
+/* ---------- スマホ縦 ---------- */
+@media (max-width: 640px) {
+  .player-card,
+  .pitch-card {
+    padding: 8px;
+    border-radius: 12px;
+  }
+
+  .player-controls .transport-group .bl,
+  .player-controls .song-actions-group .bl,
+  #recToggleBtn .bl {
+    display: none;
+  }
+
+  .player-controls {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .player-controls .btn {
+    padding: 9px 12px;
+    font-size: 0.95rem;
+  }
+
+  .mic-group {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+
+  #micToggleBtn {
+    flex: 1;
+  }
+
+  .song-actions-group {
+    grid-column: 3;
+  }
+
+  .opt-label-text,
+  .pitch-title-text,
+  .pitch-range-label,
+  .brand-badge,
+  .build-footer {
+    display: none;
+  }
+
+  .topbar-actions {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  #voiceStyleToggle .bl {
+    display: none;
+  }
+
+  .pitch-readout {
+    gap: 8px;
+  }
+
+  .canvas-container {
+    height: 170px;
+  }
+
+  .local-options-row .key-row {
+    flex: 1 1 auto;
+  }
+
+  .preset-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ---------- スマホ横: 動画と音程バーを横並び、メニューは右レール ---------- */
+@media (max-width: 1024px) and (orientation: landscape) and (max-height: 560px) {
+  .app-shell {
+    padding: calc(6px + var(--safe-top)) calc(var(--rail-w) + 8px + var(--safe-right)) calc(6px + var(--safe-bottom)) calc(8px + var(--safe-left));
+    gap: 0;
+  }
+
+  .topbar,
+  .build-footer,
+  .now-playing-row {
+    display: none;
+  }
+
+  .stage-column {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    height: calc(100vh - 12px);
+    height: calc(100dvh - 12px - var(--safe-top) - var(--safe-bottom));
+  }
+
+  .player-card {
+    width: min(60vw, calc((100dvh - 120px) * 1.7778));
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 6px;
+  }
+
+  .video-wrapper {
+    flex: 1 1 auto;
+    min-height: 0;
+    aspect-ratio: auto;
+  }
+
+  .local-transport-panel {
+    margin-top: 6px;
+    padding: 5px 8px;
+    gap: 4px;
+  }
+
+  .local-options-row {
+    gap: 4px 10px;
+  }
+
+  .local-options-row .vocal-mode-row {
+    flex-basis: 200px;
+  }
+
+  .opt-label-text,
+  .pitch-title-text,
+  .pitch-range-label {
+    display: none;
+  }
+
+  .player-controls {
+    margin-top: 6px;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .player-controls .btn {
+    padding: 6px 10px;
+  }
+
+  .player-controls .transport-group .bl,
+  .player-controls .song-actions-group .bl,
+  #recToggleBtn .bl,
+  #voiceStyleToggle .bl {
+    display: none;
+  }
+
+  .transport-group,
+  .song-actions-group,
+  .mic-group {
+    gap: 5px;
+    flex-wrap: nowrap;
+  }
+
+  .pitch-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 6px;
+  }
+
+  .pitch-header {
+    margin-bottom: 6px;
+    flex-wrap: nowrap;
+  }
+
+  .pitch-title-group .card-title {
+    display: none;
+  }
+
+  .freq-meta {
+    display: none;
+  }
+
+  .canvas-container {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+  }
+
+  .note-badge {
+    font-size: 1rem;
+    padding: 2px 8px;
+  }
+
+  /* 右レール */
+  .dock-nav {
+    left: auto;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: calc(var(--rail-w) + var(--safe-right));
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: calc(6px + var(--safe-top)) calc(4px + var(--safe-right)) calc(6px + var(--safe-bottom)) 4px;
+    border-width: 0 0 0 1px;
+  }
+
+  .dock-nav-btn {
+    min-height: 54px;
+    flex: 0 0 auto;
+  }
+
+  .dock-sheet {
+    left: auto;
+    top: 0;
+    bottom: 0;
+    right: calc(var(--rail-w) + var(--safe-right));
+    width: min(440px, 62vw);
+    height: auto;
+    border-radius: 16px 0 0 16px;
+    padding: 4px 12px calc(8px + var(--safe-bottom));
+    padding-top: calc(4px + var(--safe-top));
+    transform: translateX(110%);
+    box-shadow: -12px 0 40px rgba(0, 0, 0, 0.55);
+  }
+
+  .dock-grip {
+    display: none;
+  }
+
+  .toast-container {
+    left: auto;
+    right: calc(var(--rail-w) + 12px + var(--safe-right));
+    bottom: 12px;
+    max-width: 360px;
+  }
+}
+
+.status-pill {
+  white-space: nowrap;
+}
+
+@media (max-width: 400px) {
+  .brand-title {
+    display: none;
+  }
+}

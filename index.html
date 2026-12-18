@@ -2,16 +2,17 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090c14" />
   <title>GitKaraoke Studio &#8212; ブラウザカラオケ</title>
-  <meta name="build-version" content="20261218i" />
+  <meta name="build-version" content="20261218j" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261218i" />
+  <link rel="stylesheet" href="./styles.css?v=20261218j" />
 </head>
 <body>
   <div class="app-shell">
@@ -25,28 +26,26 @@
         </div>
       </div>
 
-      <div class="topbar-warning" role="note">
-        <span class="warning-icon" aria-hidden="true">🎧</span>
-        <span>ハウリング防止のため、<strong>イヤホン・ヘッドホン</strong>の着用を強く推奨します</span>
-      </div>
-
       <div class="topbar-actions">
+        <span class="topbar-warning" role="note" title="スピーカー出力のままマイクをONにするとハウリング（キーンという音）が発生します。イヤホン・ヘッドホンの着用を強く推奨します">
+          <span aria-hidden="true">🎧</span><span class="warn-text">イヤホン推奨</span>
+        </span>
         <span id="micStatusBadge" class="status-pill status-off">マイク OFF</span>
         <span id="gasStatusBadge" class="status-pill status-local" title="GAS設定状況">ローカル保存</span>
-        <button id="openSettingsBtn" class="btn btn-secondary" type="button">
-          ⚙️ 設定
+        <button id="openSettingsBtn" class="btn btn-secondary btn-icon-sm" type="button" title="API・バックエンド設定">
+          <span class="bi">⚙️</span><span class="bl">設定</span>
         </button>
       </div>
     </header>
 
     <!-- Main Content Grid -->
     <main class="main-grid">
-      <!-- Left Column: Player & Pitch Monitor -->
+      <!-- Stage: Player & Pitch Monitor（常に表示） -->
       <section class="stage-column">
-        <!-- YouTube Player Card -->
+        <!-- Player Card -->
         <div class="card player-card">
-          <div class="card-header">
-            <h2 class="card-title">🎬 ステージプレイヤー</h2>
+          <div class="now-playing-row">
+            <span class="now-playing-icon" aria-hidden="true">🎬</span>
             <div class="now-playing-meta" id="nowPlayingMeta">曲が選択されていません</div>
           </div>
 
@@ -54,10 +53,11 @@
             <div id="playerPlaceholder" class="player-placeholder">
               <div class="placeholder-inner">
                 <div class="placeholder-emoji">🎶</div>
-                <p class="placeholder-title">右のパネルから曲を検索、またはURL/IDを読み込んでください</p>
+                <p class="placeholder-title">「🎵 曲を探す」から曲を検索、またはURL/IDを読み込んでください</p>
                 <p class="placeholder-desc">
                   YouTube APIキーが未設定でも、動画URL・ID・ローカル音源ファイルですぐに歌えます
                 </p>
+                <button type="button" class="btn btn-primary btn-xs placeholder-open-btn" data-open-panel="songs">🎵 曲を探す</button>
               </div>
             </div>
             <div id="ytPlayer"></div>
@@ -75,7 +75,7 @@
             </div>
           </div>
 
-          <!-- Local Media Seek & Vocal Separation Bar -->
+          <!-- Local Media Seek / Vocal Separation / Key -->
           <div id="localTransportPanel" class="local-transport-panel" hidden>
             <div class="seek-row">
               <input
@@ -89,88 +89,66 @@
               />
               <span id="localTimeDisplay" class="time-display">00:00 / 00:00</span>
             </div>
-            <div class="vocal-mode-row">
-              <span class="vocal-mode-label">🎶 ボーカル分離:</span>
-              <div id="vocalModeGroup" class="segmented-3 vocal-mode-seg" role="radiogroup" aria-label="ボーカル分離モード">
-                <button type="button" class="seg-btn active" data-vocal-mode="original">原曲</button>
-                <button type="button" class="seg-btn" data-vocal-mode="offVocal">ボーカルカット</button>
-                <button type="button" class="seg-btn" data-vocal-mode="vocalFocus">ボーカル強調</button>
+            <div class="local-options-row">
+              <div class="vocal-mode-row">
+                <span class="vocal-mode-label" title="ボーカル分離"><span aria-hidden="true">🎶</span><span class="opt-label-text"> ボーカル</span></span>
+                <div id="vocalModeGroup" class="segmented-3 vocal-mode-seg" role="radiogroup" aria-label="ボーカル分離モード">
+                  <button type="button" class="seg-btn active" data-vocal-mode="original">原曲</button>
+                  <button type="button" class="seg-btn" data-vocal-mode="offVocal">カット</button>
+                  <button type="button" class="seg-btn" data-vocal-mode="vocalFocus">強調</button>
+                </div>
               </div>
-            </div>
-            <div class="key-row">
-              <span class="vocal-mode-label">🎹 キー:</span>
-              <button id="keyDownBtn" type="button" class="btn btn-xs btn-secondary">♭ −1</button>
-              <span id="keyValue" class="key-value">原曲キー</span>
-              <button id="keyUpBtn" type="button" class="btn btn-xs btn-secondary">♯ ＋1</button>
-              <button id="keyResetBtn" type="button" class="btn btn-xs btn-outline">原曲に戻す</button>
-              <span id="keyStatus" class="key-status"></span>
+              <div class="key-row">
+                <span class="vocal-mode-label" title="キー変更"><span aria-hidden="true">🎹</span><span class="opt-label-text"> キー</span></span>
+                <button id="keyDownBtn" type="button" class="btn btn-xs btn-secondary" title="キーを半音下げる">♭</button>
+                <span id="keyValue" class="key-value">原曲キー</span>
+                <button id="keyUpBtn" type="button" class="btn btn-xs btn-secondary" title="キーを半音上げる">♯</button>
+                <button id="keyResetBtn" type="button" class="btn btn-xs btn-outline" title="原曲キーに戻す">↺</button>
+                <span id="keyStatus" class="key-status"></span>
+              </div>
             </div>
           </div>
 
-          <!-- Transport & Song Action Bar -->
+          <!-- Transport / Mic / Song Actions -->
           <div class="player-controls">
             <div class="transport-group">
-              <button id="playBtn" class="btn btn-primary" type="button" disabled>
-                ▶ 再生
+              <button id="playBtn" class="btn btn-primary" type="button" disabled title="再生">
+                <span class="bi">▶</span><span class="bl">再生</span>
               </button>
-              <button id="pauseBtn" class="btn btn-secondary" type="button" disabled>
-                ⏸ 一時停止
+              <button id="pauseBtn" class="btn btn-secondary" type="button" disabled title="一時停止">
+                <span class="bi">⏸</span><span class="bl">一時停止</span>
               </button>
-              <button id="rewindBtn" class="btn btn-secondary" type="button" disabled>
-                ⏮ 頭出し
+              <button id="rewindBtn" class="btn btn-secondary" type="button" disabled title="頭出し">
+                <span class="bi">⏮</span><span class="bl">頭出し</span>
+              </button>
+            </div>
+
+            <div class="mic-group">
+              <button id="micToggleBtn" class="btn btn-mic-off" type="button" title="マイクのON/OFF（イヤホン推奨）">
+                <span class="bi">🎙️</span><span class="bl">マイクをON</span>
+              </button>
+              <button id="recToggleBtn" class="btn btn-rec-idle" type="button" disabled title="録音">
+                <span class="bi">⏺</span><span class="bl">録音</span>
               </button>
             </div>
 
             <div class="song-actions-group">
-              <button id="favoriteCurrentBtn" class="btn btn-outline" type="button" disabled>
-                ☆ お気に入り登録
+              <button id="favoriteCurrentBtn" class="btn btn-outline" type="button" disabled title="お気に入り登録">
+                <span class="bi">☆</span><span class="bl">お気に入り</span>
               </button>
-              <button id="saveHistoryBtn" class="btn btn-accent" type="button" disabled>
-                📝 履歴に保存
+              <button id="saveHistoryBtn" class="btn btn-accent" type="button" disabled title="履歴に保存">
+                <span class="bi">📝</span><span class="bl">履歴に保存</span>
               </button>
             </div>
           </div>
-        </div>
-
-        <!-- Lyrics Card -->
-        <div class="card lyrics-card">
-          <div class="card-header">
-            <h2 class="card-title">📝 歌詞</h2>
-            <div class="lyrics-header-actions">
-              <label class="lyrics-toggle" title="時間情報つき歌詞のとき、動画/再生画面の下部に今の行を字幕のように表示します">
-                <input id="lyricsOverlayToggle" type="checkbox" checked /> 🎬 動画に重ねる
-              </label>
-              <button id="lyricsSearchBtn" type="button" class="btn btn-xs btn-primary">🔍 歌詞を検索</button>
-            </div>
-          </div>
-          <form id="lyricsSearchForm" class="lyrics-search-form" hidden>
-            <input id="lyricsQueryTitle" type="text" class="text-input" placeholder="曲名" autocomplete="off" />
-            <input id="lyricsQueryArtist" type="text" class="text-input" placeholder="アーティスト（任意）" autocomplete="off" />
-            <button type="submit" class="btn btn-xs btn-primary">検索</button>
-          </form>
-          <div id="lyricsResults" class="lyrics-results" hidden></div>
-          <div id="lyricsMeta" class="lyrics-meta" hidden>
-            <span id="lyricsSourceInfo" class="lyrics-source-info"></span>
-            <span id="lyricsSyncControls" class="lyrics-sync-controls">
-              <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="-0.5" title="歌詞を早める">−0.5秒</button>
-              <span id="lyricsOffsetValue" class="lyrics-offset-value">±0.0秒</span>
-              <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="0.5" title="歌詞を遅らせる">＋0.5秒</button>
-            </span>
-            <button id="lyricsOtherBtn" type="button" class="btn btn-xs btn-outline">他の候補</button>
-            <button id="lyricsClearBtn" type="button" class="btn btn-xs btn-danger-outline" title="この曲の歌詞の紐付けを解除">解除</button>
-          </div>
-          <div id="lyricsView" class="lyrics-view">
-            <div class="empty-list-msg">曲を再生して「🔍 歌詞を検索」を押すと、歌詞を表示します</div>
-          </div>
-          <p class="lyrics-credit">歌詞データ: <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>（コミュニティ提供の公開データベース。曲によっては見つからない・内容が異なる場合があります）</p>
         </div>
 
         <!-- Real-time Pitch Bar Card -->
         <div class="card pitch-card">
           <div class="card-header pitch-header">
             <div class="pitch-title-group">
-              <h2 class="card-title">🎵 リアルタイム音程バー</h2>
-              <span class="pitch-range-label">C3 〜 C6</span>
+              <h2 class="card-title">🎵 <span class="pitch-title-text">音程バー</span></h2>
+              <span class="pitch-range-label">C3〜C6</span>
               <span id="guideScoreBadge" class="guide-score-badge" hidden></span>
               <button id="voiceStyleToggle" type="button" class="btn btn-xs btn-outline" title="自分の声を「半音ごとの音符バー」と「なめらかな線」で切り替えます">🎼 音符表示</button>
             </div>
@@ -190,7 +168,7 @@
           <div class="canvas-container">
             <canvas id="pitchCanvas"></canvas>
             <div id="pitchOverlay" class="canvas-overlay">
-              マイクを ON にするとリアルタイムで音程の軌跡が表示されます<span class="guide-only"><br />
+              🎙️ マイクを ON にするとリアルタイムで音程の軌跡が表示されます<span class="guide-only"><br />
               （ローカル音源を「🎯 お手本解析」するとお手本音程バーも表示されます）</span>
             </div>
           </div>
@@ -224,399 +202,386 @@
         </div>
       </section>
 
-      <!-- Right Column: Mixer & Search/Lists -->
-      <aside class="console-column">
-        <!-- Audio Mixer & Vocal Effects Card -->
-        <div class="card mixer-card">
-          <div class="card-header">
-            <h2 class="card-title">🎛️ ボーカルミキサー</h2>
-            <button id="micToggleBtn" class="btn btn-mic-off" type="button">
-              🎙️ マイク ON にする
-            </button>
-            <button id="recToggleBtn" class="btn btn-rec-idle" type="button" disabled>
-              ⏺ 録音
-            </button>
+      <!-- Dock: 曲を探す / 歌詞 / ミキサー（PC: 右カラム、スマホ: 下部メニュー＋シート） -->
+      <aside class="console-column" aria-label="操作パネル">
+        <nav id="dockNav" class="dock-nav" role="tablist" aria-label="パネル切り替え">
+          <button type="button" class="dock-nav-btn active" data-panel="songs" role="tab" aria-selected="true">
+            <span class="dn-icon" aria-hidden="true">🎵</span><span class="dn-label">曲を探す</span>
+          </button>
+          <button type="button" class="dock-nav-btn" data-panel="lyrics" role="tab" aria-selected="false">
+            <span class="dn-icon" aria-hidden="true">📝</span><span class="dn-label">歌詞</span>
+          </button>
+          <button type="button" class="dock-nav-btn" data-panel="mixer" role="tab" aria-selected="false">
+            <span class="dn-icon" aria-hidden="true">🎛️</span><span class="dn-label">ミキサー</span>
+          </button>
+          <button type="button" class="dock-nav-btn dock-nav-settings" data-action="settings">
+            <span class="dn-icon" aria-hidden="true">⚙️</span><span class="dn-label">設定</span>
+          </button>
+        </nav>
+
+        <div id="dockSheet" class="card dock-sheet">
+          <div class="dock-sheet-head">
+            <span class="dock-grip" aria-hidden="true"></span>
+            <h2 id="dockSheetTitle" class="card-title">🎵 曲を探す</h2>
+            <button id="dockCloseBtn" type="button" class="icon-close-btn" aria-label="パネルを閉じる">✕</button>
           </div>
 
-          <div class="mic-notice">
-            ※ スピーカー出力のままマイクをONにするとハウリング（キーンという音）が発生します。必ずイヤホン・ヘッドホンをご使用ください。
-          </div>
-
-          <!-- Low-Latency & Monitor Controls -->
-          <div class="latency-panel">
-            <div class="latency-header">
-              <span class="latency-title">⚡ レイテンシ（遅延）対策</span>
-              <span id="audioLatencyBadge" class="latency-badge">遅延: 待機中</span>
-            </div>
-
-            <div class="toggle-row">
-              <label class="toggle-label" for="lowLatencyToggle">
-                <input id="lowLatencyToggle" type="checkbox" />
-                <span>超低遅延モード（AEC・ノイズ抑制OFF）</span>
-              </label>
-              <span class="toggle-hint">有線イヤホン時に遅延を削減（※一部マイクでは音が入らない場合あり）</span>
-            </div>
-
-            <div class="toggle-row">
-              <span class="toggle-section-label">🎧 自分の声モニター（イヤホンへの返し）</span>
-              <div id="monitorModeGroup" class="segmented-3" role="radiogroup" aria-label="自分の声モニターモード">
-                <button type="button" class="seg-btn active" data-monitor-mode="full">フル (声+残響)</button>
-                <button type="button" class="seg-btn" data-monitor-mode="wetOnly">残響のみ (PC推奨)</button>
-                <button type="button" class="seg-btn" data-monitor-mode="off">OFF (音程のみ)</button>
+          <div class="dock-body">
+            <!-- Panel: 曲を探す -->
+            <div class="dock-panel library-card active" data-panel="songs" role="tabpanel">
+              <div class="tabs-bar" role="tablist">
+                <button type="button" class="tab-btn active" data-tab="search" role="tab" aria-selected="true">
+                  🔍 検索
+                </button>
+                <button type="button" class="tab-btn" data-tab="favorites" role="tab" aria-selected="false">
+                  ★ お気に入り <span id="favCountBadge" class="count-badge">0</span>
+                </button>
+                <button type="button" class="tab-btn" data-tab="history" role="tab" aria-selected="false">
+                  🕒 履歴 <span id="historyCountBadge" class="count-badge">0</span>
+                </button>
+                <button type="button" class="tab-btn" data-tab="local" role="tab" aria-selected="false">
+                  📁 ローカル <span id="localCountBadge" class="count-badge">0</span>
+                </button>
+                <button type="button" class="tab-btn" data-tab="cloud" role="tab" aria-selected="false">
+                  ☁️ クラウド <span id="cloudCountBadge" class="count-badge">0</span>
+                </button>
               </div>
-              <span id="monitorModeHint" class="toggle-hint">
-                「残響のみ」は原音を返さずエコー・リバーブのみ返すため遅延違和感を軽減できます（録音には原音も含まれます）
-              </span>
-              <span id="latencyRecommendNote" class="latency-recommend" hidden></span>
-            </div>
 
-            <div class="toggle-row">
-              <label class="toggle-label" for="noiseGateToggle">
-                <input id="noiseGateToggle" type="checkbox" />
-                <span>🔇 ノイズゲート（無音時に声をカット）</span>
-              </label>
-              <span class="toggle-hint">息・環境音を自動でミュート（閾値: -45dBFS）</span>
-            </div>
+              <!-- Tab 1: Search & Direct URL -->
+              <div id="tab-search" class="tab-panel active">
+                <form id="directUrlForm" class="input-group-block">
+                  <label for="directUrlInput" class="field-label">
+                    YouTube URL / 動画ID を読み込む（クォータ消費なし）
+                  </label>
+                  <div class="inline-form">
+                    <input
+                      id="directUrlInput"
+                      type="text"
+                      class="text-input"
+                      placeholder="https://www.youtube.com/watch?v=... または 11桁ID"
+                      autocomplete="off"
+                    />
+                    <button type="submit" class="btn btn-secondary">読込</button>
+                  </div>
+                </form>
 
-            <div class="mixer-level-row">
-              <span class="mixer-level-label">マイク入力検知</span>
-              <div class="level-meter-wrap mixer-level-wrap" title="マイク入力レベル">
-                <div id="mixerLevelFill" class="level-meter-fill"></div>
-              </div>
-            </div>
-          </div>
+                <form id="searchForm" class="input-group-block">
+                  <div class="label-between">
+                    <label for="searchInput" class="field-label">
+                      キーワード検索（YouTube Data API）
+                    </label>
+                    <span id="quotaHint" class="quota-hint" title="検索ボタン押下時のみAPIを実行します">
+                      本日の検索: 0回
+                    </span>
+                  </div>
+                  <div class="inline-form">
+                    <input
+                      id="searchInput"
+                      type="search"
+                      class="text-input"
+                      placeholder="例: 曲名 カラオケ 歌詞付き"
+                      autocomplete="off"
+                      enterkeyhint="search"
+                    />
+                    <button id="searchSubmitBtn" type="submit" class="btn btn-primary">
+                      検索
+                    </button>
+                  </div>
+                </form>
 
-          <!-- Volume & Echo Sliders -->
-          <div class="sliders-stack">
-            <div class="slider-row">
-              <div class="slider-label-row">
-                <label for="bgmVolumeSlider">🎹 BGM音量 (YouTube)</label>
-                <span id="bgmVolumeValue" class="slider-value">80%</span>
-              </div>
-              <input
-                id="bgmVolumeSlider"
-                type="range"
-                min="0"
-                max="100"
-                value="80"
-                class="range-input range-cyan"
-              />
-              <p id="mobileBgmNotice" class="mobile-bgm-notice" hidden>
-                📱 スマホではOS仕様上YouTube側の音量を下げられません。端末の音量ボタンでBGMを下げ、下のマイク音量（最大300%）でバランスを取ってください。
-              </p>
-            </div>
-
-            <div class="slider-row">
-              <div class="slider-label-row">
-                <label for="micVolumeSlider">🎤 マイク音量 (Vocal)</label>
-                <span id="micVolumeValue" class="slider-value">100%</span>
-              </div>
-              <input
-                id="micVolumeSlider"
-                type="range"
-                min="0"
-                max="300"
-                value="100"
-                class="range-input range-pink"
-              />
-            </div>
-
-            <div class="slider-row">
-              <div class="slider-label-row">
-                <label for="echoSlider">✨ エコー (Delay + Feedback)</label>
-                <span id="echoValue" class="slider-value">35%</span>
-              </div>
-              <input
-                id="echoSlider"
-                type="range"
-                min="0"
-                max="100"
-                value="35"
-                class="range-input range-violet"
-              />
-            </div>
-
-            <div class="slider-row">
-              <div class="slider-label-row">
-                <label for="echoDelaySlider">⏱️ エコー ディレイ時間</label>
-                <span id="echoDelayValue" class="slider-value">240ms</span>
-              </div>
-              <input id="echoDelaySlider" type="range" min="50" max="500" value="240" step="10" class="range-input range-violet" />
-            </div>
-
-            <div class="slider-row">
-              <div class="slider-label-row">
-                <label for="echoFeedbackSlider">🔁 エコー フィードバック</label>
-                <span id="echoFeedbackValue" class="slider-value">35%</span>
-              </div>
-              <input id="echoFeedbackSlider" type="range" min="0" max="80" value="35" class="range-input range-violet" />
-            </div>
-
-            <div class="slider-row">
-              <div class="slider-label-row">
-                <label for="reverbSlider">🏛️ リバーブ (Reverb)</label>
-                <span id="reverbValue" class="slider-value">0%</span>
-              </div>
-              <input
-                id="reverbSlider"
-                type="range"
-                min="0"
-                max="100"
-                value="0"
-                class="range-input range-green"
-              />
-            </div>
-
-            <div class="slider-row">
-              <div class="slider-label-row">
-                <label for="reverbDecaySlider">⏳ リバーブ 残響長</label>
-                <span id="reverbDecayValue" class="slider-value">2.0s</span>
-              </div>
-              <input id="reverbDecaySlider" type="range" min="0.5" max="4.0" value="2.0" step="0.1" class="range-input range-green" />
-            </div>
-          </div>
-
-          <!-- Voice Changer Presets -->
-          <div class="voice-presets-section">
-            <div class="section-subtitle">🗣️ ボイスチェンジ</div>
-            <div class="preset-grid" id="voicePresetGroup" role="radiogroup" aria-label="ボイスチェンジプリセット">
-              <button type="button" class="preset-btn active" data-preset="normal">
-                ノーマル
-              </button>
-              <button type="button" class="preset-btn" data-preset="radio">
-                ラジオ風
-              </button>
-              <button type="button" class="preset-btn" data-preset="robot">
-                ロボット風
-              </button>
-              <button type="button" class="preset-btn" data-preset="bass">
-                低音強調
-              </button>
-              <button type="button" class="preset-btn" data-preset="high">
-                高音強調
-              </button>
-            </div>
-          </div>
-
-          <!-- Vocal EQ -->
-          <div class="eq-section">
-            <div class="section-subtitle">🎚️ ボーカルEQ</div>
-            <div class="eq-preset-grid">
-              <button type="button" class="eq-preset-btn active" data-eq-preset="flat">フラット</button>
-              <button type="button" class="eq-preset-btn" data-eq-preset="vocal">ボーカル</button>
-              <button type="button" class="eq-preset-btn" data-eq-preset="warm">ウォーム</button>
-              <button type="button" class="eq-preset-btn" data-eq-preset="bright">ブライト</button>
-              <button type="button" class="eq-preset-btn" data-eq-preset="karaoke">カラオケ</button>
-              <button type="button" class="eq-preset-btn" data-eq-preset="bass">バス強調</button>
-            </div>
-            <div class="eq-grid">
-              <div class="slider-row">
-                <div class="slider-label-row">
-                  <label for="eqLowSlider">LOW (150Hz)</label>
-                  <span id="eqLowValue" class="slider-value">+0dB</span>
+                <div id="searchResultsList" class="song-list">
+                  <div class="empty-list-msg">
+                    検索キーワードを入力して「検索」ボタンを押してください。<br />
+                    （1日100回の無料クォータ節約のため、自動検索は行いません）
+                  </div>
                 </div>
-                <input id="eqLowSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-cyan" />
               </div>
-              <div class="slider-row">
-                <div class="slider-label-row">
-                  <label for="eqMidSlider">MID (1kHz)</label>
-                  <span id="eqMidValue" class="slider-value">+0dB</span>
+
+              <!-- Tab 2: Favorites -->
+              <div id="tab-favorites" class="tab-panel">
+                <div class="list-toolbar">
+                  <span class="list-toolbar-note" id="favSyncNote">お気に入り曲一覧</span>
+                  <button id="refreshGasBtn1" type="button" class="btn btn-xs btn-secondary">
+                    🔄 同期
+                  </button>
                 </div>
-                <input id="eqMidSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-pink" />
+                <div id="favoritesList" class="song-list">
+                  <div class="empty-list-msg">お気に入り登録された曲はまだありません</div>
+                </div>
               </div>
-              <div class="slider-row">
-                <div class="slider-label-row">
-                  <label for="eqHighSlider">HIGH (5kHz)</label>
-                  <span id="eqHighValue" class="slider-value">+0dB</span>
+
+              <!-- Tab 3: History -->
+              <div id="tab-history" class="tab-panel">
+                <div class="list-toolbar">
+                  <span class="list-toolbar-note" id="historySyncNote">最近の歌唱履歴</span>
+                  <div class="toolbar-btn-group">
+                    <button id="refreshGasBtn2" type="button" class="btn btn-xs btn-secondary">
+                      🔄 同期
+                    </button>
+                    <button id="clearHistoryBtn" type="button" class="btn btn-xs btn-danger-outline">
+                      🗑 クリア
+                    </button>
+                  </div>
                 </div>
-                <input id="eqHighSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-violet" />
+                <div id="historyFilterGroup" class="segmented-3 history-filter" role="radiogroup" aria-label="履歴の表示対象">
+                  <button type="button" class="seg-btn active" data-history-filter="all">すべて</button>
+                  <button type="button" class="seg-btn" data-history-filter="local">📱 この端末</button>
+                  <button type="button" class="seg-btn" data-history-filter="gas">☁️ GAS</button>
+                </div>
+                <div id="historyList" class="song-list">
+                  <div class="empty-list-msg">歌唱履歴はまだありません</div>
+                </div>
+              </div>
+
+              <!-- Tab 4: Local Media & IndexedDB -->
+              <div id="tab-local" class="tab-panel">
+                <div id="localDropZone" class="local-drop-zone">
+                  <input
+                    id="localFileInput"
+                    type="file"
+                    accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.webm,.json"
+                    multiple
+                    hidden
+                  />
+                  <p class="drop-title">🎵 音声 / 動画ファイルをドロップ、または選択</p>
+                  <p class="drop-sub">MP3 / M4A / WAV / MP4 に対応・端末内に保存され、スマホでもBGM音量調整が可能です</p>
+                  <p class="drop-sub guide-only">同名の <code>.pitch.json</code>（<code>tools/prepare_track.py</code> の出力）を一緒に選ぶと、お手本音程として取り込みます</p>
+                  <button id="selectLocalFilesBtn" type="button" class="btn btn-primary btn-xs">
+                    📂 ファイルを選択して保存
+                  </button>
+                </div>
+                <div id="localTracksList" class="song-list">
+                  <div class="empty-list-msg">保存されたローカル音源はまだありません</div>
+                </div>
+              </div>
+
+              <!-- Tab 5: Cloud Library (Google Drive + Spreadsheet) -->
+              <div id="tab-cloud" class="tab-panel">
+                <div class="list-toolbar">
+                  <span class="list-toolbar-note" id="cloudStatusNote">Googleドライブ未ログイン</span>
+                  <div class="toolbar-btn-group">
+                    <button id="driveLoginBtn" type="button" class="btn btn-xs btn-primary">
+                      🔑 Googleログイン
+                    </button>
+                    <button id="refreshLibraryBtn" type="button" class="btn btn-xs btn-secondary">
+                      🔄 同期
+                    </button>
+                  </div>
+                </div>
+                <details class="acc acc-mini" data-acc="cloudHelp">
+                  <summary>ℹ️ クラウドライブラリとは</summary>
+                  <p class="cloud-help">
+                    ローカルタブの「☁️ アップロード」で音源とお手本データをGoogleドライブへ保存し、スプレッドシート
+                    <code>Library</code> に登録します。ここから「⬇ DL」すると端末にキャッシュされ、次回からはオフラインで再生できます。
+                  </p>
+                </details>
+                <div id="cloudLibraryList" class="song-list">
+                  <div class="empty-list-msg">クラウドライブラリはまだ空です</div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
 
-        <!-- Search, Favorites & History Tabs Card -->
-        <div class="card library-card">
-          <div class="tabs-bar" role="tablist">
-            <button
-              type="button"
-              class="tab-btn active"
-              data-tab="search"
-              role="tab"
-              aria-selected="true"
-            >
-              🔍 検索 / URL
-            </button>
-            <button
-              type="button"
-              class="tab-btn"
-              data-tab="favorites"
-              role="tab"
-              aria-selected="false"
-            >
-              ★ お気に入り <span id="favCountBadge" class="count-badge">0</span>
-            </button>
-            <button
-              type="button"
-              class="tab-btn"
-              data-tab="history"
-              role="tab"
-              aria-selected="false"
-            >
-              🕒 歌唱履歴 <span id="historyCountBadge" class="count-badge">0</span>
-            </button>
-            <button
-              type="button"
-              class="tab-btn"
-              data-tab="local"
-              role="tab"
-              aria-selected="false"
-            >
-              📁 ローカル音源 <span id="localCountBadge" class="count-badge">0</span>
-            </button>
-            <button
-              type="button"
-              class="tab-btn"
-              data-tab="cloud"
-              role="tab"
-              aria-selected="false"
-            >
-              ☁️ クラウド <span id="cloudCountBadge" class="count-badge">0</span>
-            </button>
-          </div>
-
-          <!-- Tab 1: Search & Direct URL -->
-          <div id="tab-search" class="tab-panel active">
-            <form id="directUrlForm" class="input-group-block">
-              <label for="directUrlInput" class="field-label">
-                YouTube URL または 動画ID を直接読み込む（クォータ消費なし）
-              </label>
-              <div class="inline-form">
-                <input
-                  id="directUrlInput"
-                  type="text"
-                  class="text-input"
-                  placeholder="https://www.youtube.com/watch?v=... または 11桁ID"
-                  autocomplete="off"
-                />
-                <button type="submit" class="btn btn-secondary">読込</button>
-              </div>
-            </form>
-
-            <form id="searchForm" class="input-group-block">
-              <div class="label-between">
-                <label for="searchInput" class="field-label">
-                  キーワード検索（YouTube Data API v3）
+            <!-- Panel: 歌詞 -->
+            <div class="dock-panel lyrics-card" data-panel="lyrics" role="tabpanel" hidden>
+              <div class="lyrics-header-actions">
+                <button id="lyricsSearchBtn" type="button" class="btn btn-xs btn-primary">🔍 歌詞を検索</button>
+                <label class="lyrics-toggle" title="時間情報つき歌詞のとき、動画/再生画面の下部に今の行を字幕のように表示します">
+                  <input id="lyricsOverlayToggle" type="checkbox" checked /> 🎬 動画に重ねる
                 </label>
-                <span id="quotaHint" class="quota-hint" title="検索ボタン押下時のみAPIを実行します">
-                  本日の検索: 0回
+              </div>
+              <form id="lyricsSearchForm" class="lyrics-search-form" hidden>
+                <input id="lyricsQueryTitle" type="text" class="text-input" placeholder="曲名" autocomplete="off" />
+                <input id="lyricsQueryArtist" type="text" class="text-input" placeholder="アーティスト（任意）" autocomplete="off" />
+                <button type="submit" class="btn btn-xs btn-primary">検索</button>
+              </form>
+              <div id="lyricsResults" class="lyrics-results" hidden></div>
+              <div id="lyricsMeta" class="lyrics-meta" hidden>
+                <span id="lyricsSourceInfo" class="lyrics-source-info"></span>
+                <span id="lyricsSyncControls" class="lyrics-sync-controls">
+                  <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="-0.5" title="歌詞を早める">−0.5秒</button>
+                  <span id="lyricsOffsetValue" class="lyrics-offset-value">±0.0秒</span>
+                  <button type="button" class="btn btn-xs btn-secondary" data-lyrics-offset="0.5" title="歌詞を遅らせる">＋0.5秒</button>
                 </span>
+                <button id="lyricsOtherBtn" type="button" class="btn btn-xs btn-outline">他の候補</button>
+                <button id="lyricsClearBtn" type="button" class="btn btn-xs btn-danger-outline" title="この曲の歌詞の紐付けを解除">解除</button>
               </div>
-              <div class="inline-form">
-                <input
-                  id="searchInput"
-                  type="text"
-                  class="text-input"
-                  placeholder="例: 曲名 カラオケ 歌詞付き"
-                  autocomplete="off"
-                />
-                <button id="searchSubmitBtn" type="submit" class="btn btn-primary">
-                  検索
-                </button>
+              <div id="lyricsView" class="lyrics-view">
+                <div class="empty-list-msg">曲を再生して「🔍 歌詞を検索」を押すと、歌詞を表示します</div>
               </div>
-            </form>
+              <p class="lyrics-credit">歌詞データ: <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>（コミュニティ提供の公開データベース。曲によっては見つからない・内容が異なる場合があります）</p>
+            </div>
 
-            <div id="searchResultsList" class="song-list">
-              <div class="empty-list-msg">
-                検索キーワードを入力して「検索」ボタンを押してください。<br />
-                （1日100回の無料クォータ節約のため、自動検索は行いません）
+            <!-- Panel: ミキサー -->
+            <div class="dock-panel mixer-card" data-panel="mixer" role="tabpanel" hidden>
+              <div class="mic-notice">
+                🎧 スピーカーのままマイクをONにするとハウリングします。イヤホン・ヘッドホンをご使用ください。
               </div>
-            </div>
-          </div>
 
-          <!-- Tab 2: Favorites -->
-          <div id="tab-favorites" class="tab-panel">
-            <div class="list-toolbar">
-              <span class="list-toolbar-note" id="favSyncNote">お気に入り曲一覧</span>
-              <button id="refreshGasBtn1" type="button" class="btn btn-xs btn-secondary">
-                🔄 同期
-              </button>
-            </div>
-            <div id="favoritesList" class="song-list">
-              <div class="empty-list-msg">お気に入り登録された曲はまだありません</div>
-            </div>
-          </div>
+              <details class="acc" data-acc="volume" open>
+                <summary>🔊 音量</summary>
+                <div class="acc-body sliders-stack">
+                  <div class="slider-row">
+                    <div class="slider-label-row">
+                      <label for="bgmVolumeSlider">🎹 BGM音量</label>
+                      <span id="bgmVolumeValue" class="slider-value">80%</span>
+                    </div>
+                    <input id="bgmVolumeSlider" type="range" min="0" max="100" value="80" class="range-input range-cyan" />
+                    <p id="mobileBgmNotice" class="mobile-bgm-notice" hidden>
+                      📱 スマホではOS仕様上YouTube側の音量を下げられません。端末の音量ボタンでBGMを下げ、下のマイク音量（最大300%）でバランスを取ってください。
+                    </p>
+                  </div>
 
-          <!-- Tab 3: History -->
-          <div id="tab-history" class="tab-panel">
-            <div class="list-toolbar">
-              <span class="list-toolbar-note" id="historySyncNote">最近の歌唱履歴</span>
-              <div class="toolbar-btn-group">
-                <button id="refreshGasBtn2" type="button" class="btn btn-xs btn-secondary">
-                  🔄 同期
-                </button>
-                <button id="clearHistoryBtn" type="button" class="btn btn-xs btn-danger-outline">
-                  🗑 履歴クリア
-                </button>
-              </div>
-            </div>
-            <div id="historyFilterGroup" class="segmented-3 history-filter" role="radiogroup" aria-label="履歴の表示対象">
-              <button type="button" class="seg-btn active" data-history-filter="all">すべて</button>
-              <button type="button" class="seg-btn" data-history-filter="local">📱 この端末</button>
-              <button type="button" class="seg-btn" data-history-filter="gas">☁️ GAS</button>
-            </div>
-            <div id="historyList" class="song-list">
-              <div class="empty-list-msg">歌唱履歴はまだありません</div>
-            </div>
-          </div>
+                  <div class="slider-row">
+                    <div class="slider-label-row">
+                      <label for="micVolumeSlider">🎤 マイク音量</label>
+                      <span id="micVolumeValue" class="slider-value">100%</span>
+                    </div>
+                    <input id="micVolumeSlider" type="range" min="0" max="300" value="100" class="range-input range-pink" />
+                  </div>
 
-          <!-- Tab 4: Local Media & IndexedDB -->
-          <div id="tab-local" class="tab-panel">
-            <div id="localDropZone" class="local-drop-zone">
-              <input
-                id="localFileInput"
-                type="file"
-                accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.webm,.json"
-                multiple
-                hidden
-              />
-              <p class="drop-title">🎵 音声 / 動画ファイルをドロップ、または選択</p>
-              <p class="drop-sub">MP3 / M4A / WAV / MP4 に対応・端末内(IndexedDB)に保存され、スマホでもBGM音量調整が可能です</p>
-              <p class="drop-sub guide-only">同名の <code>.pitch.json</code>（<code>tools/prepare_track.py</code> の出力）を一緒に選ぶと、お手本音程として取り込みます</p>
-              <button id="selectLocalFilesBtn" type="button" class="btn btn-primary btn-xs">
-                📂 ファイルを選択して保存
-              </button>
-            </div>
-            <div id="localTracksList" class="song-list">
-              <div class="empty-list-msg">保存されたローカル音源はまだありません</div>
-            </div>
-          </div>
+                  <div class="mixer-level-row">
+                    <span class="mixer-level-label">マイク入力</span>
+                    <div class="level-meter-wrap mixer-level-wrap" title="マイク入力レベル">
+                      <div id="mixerLevelFill" class="level-meter-fill"></div>
+                    </div>
+                  </div>
+                </div>
+              </details>
 
-          <!-- Tab 5: Cloud Library (Google Drive + Spreadsheet) -->
-          <div id="tab-cloud" class="tab-panel">
-            <div class="list-toolbar">
-              <span class="list-toolbar-note" id="cloudStatusNote">Googleドライブ未ログイン</span>
-              <div class="toolbar-btn-group">
-                <button id="driveLoginBtn" type="button" class="btn btn-xs btn-primary">
-                  🔑 Googleログイン
-                </button>
-                <button id="refreshLibraryBtn" type="button" class="btn btn-xs btn-secondary">
-                  🔄 同期
-                </button>
-              </div>
-            </div>
-            <p class="cloud-help">
-              ローカル音源タブの「☁️ アップロード」で音源とお手本データをGoogleドライブへ保存し、スプレッドシート
-              <code>Library</code> に登録します。ここから「⬇ DL」すると端末にキャッシュされ、次回からはオフラインで再生できます。
-            </p>
-            <div id="cloudLibraryList" class="song-list">
-              <div class="empty-list-msg">クラウドライブラリはまだ空です</div>
+              <details class="acc" data-acc="effects">
+                <summary>✨ エコー・リバーブ</summary>
+                <div class="acc-body sliders-stack">
+                  <div class="slider-row">
+                    <div class="slider-label-row">
+                      <label for="echoSlider">✨ エコー量</label>
+                      <span id="echoValue" class="slider-value">35%</span>
+                    </div>
+                    <input id="echoSlider" type="range" min="0" max="100" value="35" class="range-input range-violet" />
+                  </div>
+
+                  <div class="slider-row">
+                    <div class="slider-label-row">
+                      <label for="echoDelaySlider">⏱️ ディレイ時間</label>
+                      <span id="echoDelayValue" class="slider-value">240ms</span>
+                    </div>
+                    <input id="echoDelaySlider" type="range" min="50" max="500" value="240" step="10" class="range-input range-violet" />
+                  </div>
+
+                  <div class="slider-row">
+                    <div class="slider-label-row">
+                      <label for="echoFeedbackSlider">🔁 フィードバック</label>
+                      <span id="echoFeedbackValue" class="slider-value">35%</span>
+                    </div>
+                    <input id="echoFeedbackSlider" type="range" min="0" max="80" value="35" class="range-input range-violet" />
+                  </div>
+
+                  <div class="slider-row">
+                    <div class="slider-label-row">
+                      <label for="reverbSlider">🏛️ リバーブ量</label>
+                      <span id="reverbValue" class="slider-value">0%</span>
+                    </div>
+                    <input id="reverbSlider" type="range" min="0" max="100" value="0" class="range-input range-green" />
+                  </div>
+
+                  <div class="slider-row">
+                    <div class="slider-label-row">
+                      <label for="reverbDecaySlider">⏳ 残響の長さ</label>
+                      <span id="reverbDecayValue" class="slider-value">2.0s</span>
+                    </div>
+                    <input id="reverbDecaySlider" type="range" min="0.5" max="4.0" value="2.0" step="0.1" class="range-input range-green" />
+                  </div>
+                </div>
+              </details>
+
+              <details class="acc" data-acc="voice">
+                <summary>🗣️ ボイスチェンジ・EQ</summary>
+                <div class="acc-body">
+                  <div class="section-subtitle">🗣️ ボイスチェンジ</div>
+                  <div class="preset-grid" id="voicePresetGroup" role="radiogroup" aria-label="ボイスチェンジプリセット">
+                    <button type="button" class="preset-btn active" data-preset="normal">ノーマル</button>
+                    <button type="button" class="preset-btn" data-preset="radio">ラジオ風</button>
+                    <button type="button" class="preset-btn" data-preset="robot">ロボット風</button>
+                    <button type="button" class="preset-btn" data-preset="bass">低音強調</button>
+                    <button type="button" class="preset-btn" data-preset="high">高音強調</button>
+                  </div>
+
+                  <div class="eq-section">
+                    <div class="section-subtitle">🎚️ ボーカルEQ</div>
+                    <div class="eq-preset-grid">
+                      <button type="button" class="eq-preset-btn active" data-eq-preset="flat">フラット</button>
+                      <button type="button" class="eq-preset-btn" data-eq-preset="vocal">ボーカル</button>
+                      <button type="button" class="eq-preset-btn" data-eq-preset="warm">ウォーム</button>
+                      <button type="button" class="eq-preset-btn" data-eq-preset="bright">ブライト</button>
+                      <button type="button" class="eq-preset-btn" data-eq-preset="karaoke">カラオケ</button>
+                      <button type="button" class="eq-preset-btn" data-eq-preset="bass">バス強調</button>
+                    </div>
+                    <div class="eq-grid">
+                      <div class="slider-row">
+                        <div class="slider-label-row">
+                          <label for="eqLowSlider">LOW (150Hz)</label>
+                          <span id="eqLowValue" class="slider-value">+0dB</span>
+                        </div>
+                        <input id="eqLowSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-cyan" />
+                      </div>
+                      <div class="slider-row">
+                        <div class="slider-label-row">
+                          <label for="eqMidSlider">MID (1kHz)</label>
+                          <span id="eqMidValue" class="slider-value">+0dB</span>
+                        </div>
+                        <input id="eqMidSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-pink" />
+                      </div>
+                      <div class="slider-row">
+                        <div class="slider-label-row">
+                          <label for="eqHighSlider">HIGH (5kHz)</label>
+                          <span id="eqHighValue" class="slider-value">+0dB</span>
+                        </div>
+                        <input id="eqHighSlider" type="range" min="-12" max="12" value="0" step="1" class="range-input range-violet" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <details class="acc" data-acc="latency">
+                <summary>⚡ 遅延・モニター <span id="audioLatencyBadge" class="latency-badge">遅延: 待機中</span></summary>
+                <div class="acc-body latency-panel">
+                  <div class="toggle-row">
+                    <label class="toggle-label" for="lowLatencyToggle">
+                      <input id="lowLatencyToggle" type="checkbox" />
+                      <span>超低遅延モード（AEC・ノイズ抑制OFF）</span>
+                    </label>
+                    <span class="toggle-hint">有線イヤホン時に遅延を削減（※一部マイクでは音が入らない場合あり）</span>
+                  </div>
+
+                  <div class="toggle-row">
+                    <span class="toggle-section-label">🎧 自分の声モニター（イヤホンへの返し）</span>
+                    <div id="monitorModeGroup" class="segmented-3" role="radiogroup" aria-label="自分の声モニターモード">
+                      <button type="button" class="seg-btn active" data-monitor-mode="full">フル</button>
+                      <button type="button" class="seg-btn" data-monitor-mode="wetOnly">残響のみ</button>
+                      <button type="button" class="seg-btn" data-monitor-mode="off">OFF</button>
+                    </div>
+                    <span id="monitorModeHint" class="toggle-hint">
+                      「残響のみ」は原音を返さずエコー・リバーブのみ返すため遅延違和感を軽減できます（PC推奨・録音には原音も含まれます）
+                    </span>
+                    <span id="latencyRecommendNote" class="latency-recommend" hidden></span>
+                  </div>
+
+                  <div class="toggle-row">
+                    <label class="toggle-label" for="noiseGateToggle">
+                      <input id="noiseGateToggle" type="checkbox" />
+                      <span>🔇 ノイズゲート（無音時に声をカット）</span>
+                    </label>
+                    <span class="toggle-hint">息・環境音を自動でミュート（閾値: -45dBFS）</span>
+                  </div>
+                </div>
+              </details>
             </div>
           </div>
         </div>
       </aside>
     </main>
   </div>
+  <div id="dockBackdrop" class="dock-backdrop" hidden></div>
 
   <!-- Settings Modal -->
   <div id="settingsModal" class="modal-backdrop" hidden>
@@ -718,6 +683,6 @@
   <!-- Build Version Footer -->
   <footer class="build-footer" id="buildFooter"></footer>
 
-  <script src="./app.js?v=20261218i"></script>
+  <script src="./app.js?v=20261218j"></script>
 </body>
 </html>
