@@ -291,6 +291,8 @@
     lyricsOffsetInput: document.getElementById('lyricsOffsetInput'),
     lyricsOffsetSlider: document.getElementById('lyricsOffsetSlider'),
     lyricsOffsetRange: document.getElementById('lyricsOffsetRange'),
+    lyricsApplyDiffBtn: document.getElementById('lyricsApplyDiffBtn'),
+    lyricsResetOffsetBtn: document.getElementById('lyricsResetOffsetBtn'),
     lyricsOtherBtn: document.getElementById('lyricsOtherBtn'),
     lyricsClearBtn: document.getElementById('lyricsClearBtn'),
     lyricsView: document.getElementById('lyricsView'),
@@ -1375,7 +1377,7 @@
     return new Promise((resolve, reject) => {
       let worker;
       try {
-        worker = new Worker('./pitchWorker.js?v=20261218p');
+        worker = new Worker('./pitchWorker.js?v=20261218q');
       } catch (err) {
         reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
         return;
@@ -3242,11 +3244,8 @@
       title.textContent = `${r.trackName} / ${r.artistName}`;
       const sub = document.createElement('span');
       sub.className = 'lyrics-result-sub';
-      const off = defaultLyricsOffset(r);
       const diff =
-        dur > 0 && r.duration
-          ? ` (${r.duration - dur >= 0 ? '+' : ''}${Math.round(r.duration - dur)}秒${off ? ` → ずれ ${formatLyricsOffset(off)}` : ''})`
-          : '';
+        dur > 0 && r.duration ? ` (動画との差 ${r.duration - dur >= 0 ? '+' : ''}${Math.round(r.duration - dur)}秒)` : '';
       sub.textContent = r.duration ? `${formatMediaTime(r.duration)}${diff}` : '';
       const tag = document.createElement('span');
       tag.className = 'lyrics-tag' + (r.syncedLyrics ? '' : ' plain');
@@ -3278,10 +3277,23 @@
     return Math.abs(d) >= 1 ? Math.max(-LYRICS_OFFSET_LIMIT, Math.min(LYRICS_OFFSET_LIMIT, d)) : 0;
   }
 
+  /**
+   * 長さの差は MV の前奏・エンドロールのどちらに付いているか判別できない（実例: 差 −37秒でも正解は +2秒）ため、
+   * 自動では適用せず 0 から始め、「長さの差を適用」ボタンで任意に使えるようにする
+   */
   function selectLyricsWithDefaultOffset(r) {
-    const off = defaultLyricsOffset(r);
-    selectLyrics(r, off);
-    if (off) showToast(`動画との長さの差から、歌詞のずれを ${formatLyricsOffset(off)} に設定しました。必要なら微調整してください。`, 'info');
+    selectLyrics(r, 0);
+  }
+
+  function updateLyricsDiffButton() {
+    const btn = dom.lyricsApplyDiffBtn;
+    if (!btn) return;
+    const L = state.lyrics;
+    const off = L && L.synced ? defaultLyricsOffset({ duration: L.duration, syncedLyrics: '1' }) : 0;
+    if (btn.dataset.diff === String(off) && btn.hidden === !off) return;
+    btn.hidden = !off;
+    btn.dataset.diff = String(off);
+    btn.textContent = `長さの差を適用（${formatLyricsOffset(off).replace('.0秒', '秒')}）`;
   }
 
   /** recenter: スライダーの中心（±10秒の範囲）を今の値に合わせ直す */
@@ -3359,6 +3371,7 @@
     dom.lyricsSourceInfo.title = dom.lyricsSourceInfo.textContent;
     dom.lyricsSyncControls.hidden = !L.synced;
     updateLyricsOffsetUI(true);
+    updateLyricsDiffButton();
     dom.lyricsOtherBtn.hidden = !(state.lyricsResults && state.lyricsResults.length > 1);
     dom.lyricsView.innerHTML = '';
     if (L.synced) {
@@ -3764,6 +3777,8 @@
       setLyricsOffset(Number(dom.lyricsOffsetSlider.value), { recenter: false });
     });
     dom.lyricsOffsetSlider.addEventListener('change', () => updateLyricsOffsetUI(true));
+    dom.lyricsApplyDiffBtn.addEventListener('click', () => setLyricsOffset(Number(dom.lyricsApplyDiffBtn.dataset.diff) || 0));
+    dom.lyricsResetOffsetBtn.addEventListener('click', () => setLyricsOffset(0));
     dom.lyricsOverlayToggle.checked = state.lyricsOverlayEnabled;
     dom.lyricsOverlayToggle.addEventListener('change', (e) => {
       state.lyricsOverlayEnabled = e.target.checked;
@@ -3787,6 +3802,7 @@
       }, { passive: true })
     );
     setInterval(() => updateLyricsSync(false), 120);
+    setInterval(updateLyricsDiffButton, 1000); // 曲の長さが後から分かった場合に反映
   }
 
   /* =========================================================================
