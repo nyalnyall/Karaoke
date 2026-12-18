@@ -152,13 +152,22 @@ python -m http.server 8080
 
 ブラウザ内の簡易解析（センター抽出）は伴奏の楽器音も拾うため、市販音源では精度が限られます。PC に Python がある場合は [`tools/prepare_track.py`](tools/prepare_track.py) で、AI ボーカル分離（[demucs](https://github.com/facebookresearch/demucs)）＋ 分離したボーカルからの高精度ピッチ解析（`librosa.pyin`）を行えます。
 
+**初回セットアップ（Windows、GitKaraoke フォルダで一度だけ）** — PyTorch などで約1.5GB 使うため、仮想環境とキャッシュはプロジェクト内（`tools/.venv`, `tools/.cache`、いずれも git 管理外）に作ります。ffmpeg は不要です（demucs 4.1 以降）。
+
 ```bash
-pip install demucs librosa soundfile   # ffmpeg も必要
-python tools/prepare_track.py "曲名.mp3"
-# → prepared/曲名/曲名_offvocal.mp3（伴奏）と 曲名.pitch.json（お手本）を出力
+python -m venv tools/.venv
+tools\.venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+tools\.venv\Scripts\python -m pip install demucs librosa soundfile
 ```
 
-出力された **2ファイルを「📁 ローカル音源」タブで同時に選択** すると、伴奏音源とお手本音程が一緒に取り込まれます（`曲名_offvocal` と `曲名.pitch.json` は自動で対応付けされます）。
+**使い方**: 曲ファイル（wav / mp3 / m4a / mp4 など、複数可）を [`tools/prepare_track.bat`](tools/prepare_track.bat) に**ドラッグ＆ドロップ**するだけです。元ファイルと同じフォルダの `prepared\<曲名>\` に出力されます（CPU で 1〜2 分程度 / 1曲 90 秒の場合）。
+
+```text
+prepared/曲名/曲名_offvocal.mp3   … AI 分離した伴奏
+prepared/曲名/曲名.pitch.json     … お手本音程
+```
+
+出力された **2ファイルを「📁 ローカル音源」タブで同時に選択** すると、伴奏音源とお手本音程が一緒に取り込まれます（`曲名_offvocal` と `曲名.pitch.json` は自動で対応付けされます）。取り込んだ曲で「🎯 再解析」を押すとブラウザ版の解析で上書きされるので注意してください。
 
 ---
 

@@ -6,3 +6,8 @@ gas/.clasp.json
 Thumbs.db
 .vscode/
 .idea/
+
+# Python tools (prepare_track.py) local env & caches
+tools/.venv/
+tools/.cache/
+prepared/
