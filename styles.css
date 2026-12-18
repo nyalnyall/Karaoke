@@ -318,6 +318,29 @@ input {
   border: 1px solid var(--border-subtle);
 }
 
+.guide-score-badge {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 214, 10, 0.1);
+  color: #ffd60a;
+  border: 1px solid rgba(255, 214, 10, 0.38);
+  text-shadow: 0 0 8px rgba(255, 214, 10, 0.35);
+  white-space: nowrap;
+}
+
+.guide-ready-tag {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 0.68rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: #ffd60a;
+  border: 1px solid rgba(255, 214, 10, 0.35);
+  background: rgba(255, 214, 10, 0.08);
+}
+
 .pitch-readout {
   display: flex;
   align-items: center;

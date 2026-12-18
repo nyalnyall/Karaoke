@@ -126,6 +126,7 @@
             <div class="pitch-title-group">
               <h2 class="card-title">🎵 リアルタイム音程バー</h2>
               <span class="pitch-range-label">C3 〜 C6</span>
+              <span id="guideScoreBadge" class="guide-score-badge" hidden></span>
             </div>
 
             <div class="pitch-readout">
@@ -143,7 +144,8 @@
           <div class="canvas-container">
             <canvas id="pitchCanvas"></canvas>
             <div id="pitchOverlay" class="canvas-overlay">
-              マイクを ON にするとリアルタイムで音程の軌跡が表示されます
+              マイクを ON にするとリアルタイムで音程の軌跡が表示されます<br />
+              （ローカル音源を「🎯 お手本解析」するとお手本音程バーも表示されます）
             </div>
           </div>
         </div>

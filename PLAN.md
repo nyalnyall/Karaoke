@@ -144,10 +144,18 @@
 **優先度**: 中 / **難易度**: ★★★★☆
 
 ### 進捗チェックリスト
-- [ ] `pitchWorker.js`（またはインライン Blob Worker）: `AudioBuffer` の PCM データを一定フレーム間隔（例: 20ms = 50fps）で自己相関 / YIN 風ピッチ検出し、`[{ t, midi }]` のお手本配列を生成
-- [ ] `app.js`: 解析前に簡易センター抽出（`(L+R)*0.5`＋ボーカル帯域バンドパス `120Hz〜1200Hz`）を適用して伴奏の影響を軽減した状態でピッチ解析を実行
-- [ ] `app.js`: 解析結果 `pitchTrack` を IndexedDB の該当トラックへ保存（2回目以降は再解析不要）
-- [ ] `app.js`: `drawPitchCanvas()` を拡張し、現在再生時刻（`currentTime`）を基準に「過去〜未来（例: 先2.5秒分）」の **お手本音程バー** を半透明のガイドバーとして描画し、その上に自分のリアルタイム声軌跡を重ねて表示
+- [x] `pitchWorker.js`（またはインライン Blob Worker）: `AudioBuffer` の PCM データを一定フレーム間隔（例: 20ms = 50fps）で自己相関 / YIN 風ピッチ検出し、`[{ t, midi }]` のお手本配列を生成
+- [x] `app.js`: 解析前に簡易センター抽出（`(L+R)*0.5`＋ボーカル帯域バンドパス `120Hz〜1200Hz`）を適用して伴奏の影響を軽減した状態でピッチ解析を実行
+- [x] `app.js`: 解析結果 `pitchTrack` を IndexedDB の該当トラックへ保存（2回目以降は再解析不要）
+- [x] `app.js`: `drawPitchCanvas()` を拡張し、現在再生時刻（`currentTime`）を基準に「過去〜未来（例: 先2.5秒分）」の **お手本音程バー** を半透明のガイドバーとして描画し、その上に自分のリアルタイム声軌跡を重ねて表示
+
+### 実装メモ（Phase 4 完了時）
+* UI: ローカル音源一覧の「🎯 お手本解析」ボタンで解析（進捗%をボタンに表示、解析済みは「🎯 お手本あり」タグ＋「再解析」）。音程バー見出し横の `guideScoreBadge` に簡易スコア（一致率）を表示。
+* 解析: `prepareVocalBandSamples()` が `OfflineAudioContext` で モノラル化＋HPF/LPF各2段（24dB/oct）→ 16kHz（失敗時 22.05kHz）にリサンプル、RMS 正規化後に `pitchWorker.js` へ Transferable 転送。
+* 描画: `buildGuideSegments()` でフレーム列を同一音程の区間バーへ変換（120ms未満は除外、1フレーム欠落は連結）。表示レンジはお手本の音域から自動決定（最低2オクターブ幅）。
+* 判定: `recordGuideSample()` が再生時刻に紐付けて自分の声を記録。オクターブ違いはお手本側へ寄せて判定・表示（男女キー差対応）し、±1.5半音以内を金色ヒット表示。マイクOFFでもお手本バーは再生に合わせて流れる。
+* 既知の制約: 伴奏の音程楽器も拾うため、市販音源では精度が限定的（Phase 5 のオプション `demucs` 分離済み音源の利用で改善予定）。`file://` では Worker が起動しないため http(s) で開くこと。
+* 併せて修正した既存バグ: `restoreMixerPrefs()`（初回訪問時に init が例外停止）と `startMicrophone()`（`prefs is not defined` でマイクが起動しない）への `prefs.vocalMode` 誤挿入を除去。
 
 ### 実装仕様（Deterministic Spec）
 1. **解析データ形式（軽量JSON）**

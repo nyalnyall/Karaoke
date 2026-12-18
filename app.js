@@ -21,6 +21,12 @@
   const MEDIA_DB_NAME = 'gitkaraoke_media_db';
   const MEDIA_DB_VERSION = 1;
   const MEDIA_STORE_NAME = 'tracks';
+  // Phase 4: Guide pitch (お手本音程バー)
+  const GUIDE_DT = 0.04; // 25fps
+  const GUIDE_FUTURE_SEC = 2.5; // 先読み表示秒数
+  const GUIDE_PLAYHEAD_RATIO = 0.55; // プレイヘッドの横位置(プロット幅比)
+  const GUIDE_HIT_TOLERANCE = 1.5; // 判定ヒット許容(半音)
+  const GUIDE_ANALYSIS_RATES = [16000, 22050]; // 解析用ダウンサンプリング候補
   const VOCAL_MODE_LABELS = {
     original: '原曲',
     offVocal: 'ボーカルカット',
@@ -130,6 +136,19 @@
     corrBuffer: null,
     pitchHistory: new Array(PITCH_HISTORY_LEN).fill(null),
     smoothedMidi: null,
+
+    // Guide Pitch (お手本音程バー)
+    guideTrack: null, // { dt, frames }
+    guideSegments: [], // [{ start, end, midi }]
+    guideRange: { min: MIN_MIDI, max: MAX_MIDI },
+    userTimeline: [], // [{ t, midi, hit }]
+    guideLiveMidi: null,
+    guideCurrentHit: false,
+    guideScore: { hits: 0, total: 0 },
+    guideScoreText: '',
+    guideRafId: null,
+    analyzingTrackId: null,
+    analyzeProgress: 0,
   };
 
   /* =========================================================================
@@ -165,6 +184,7 @@
     micLevelFill: document.getElementById('micLevelFill'),
     pitchCanvas: document.getElementById('pitchCanvas'),
     pitchOverlay: document.getElementById('pitchOverlay'),
+    guideScoreBadge: document.getElementById('guideScoreBadge'),
 
     // Mixer
     micToggleBtn: document.getElementById('micToggleBtn'),
@@ -458,6 +478,7 @@
     }
     if (dom.localMediaStage) dom.localMediaStage.hidden = true;
     if (dom.localTransportPanel) dom.localTransportPanel.hidden = true;
+    setGuideTrack(null);
 
     state.currentSong = {
       videoId: song.videoId,
@@ -812,6 +833,11 @@
       dom.localSeekSlider.value = '0';
       dom.localTimeDisplay.textContent = `00:00 / ${formatMediaTime(record.duration)}`;
 
+      setGuideTrack(record.pitchTrack || null);
+      if (!record.pitchTrack && state.analyzingTrackId !== record.id) {
+        setGuideScoreBadge('');
+      }
+
       updateMobileBgmNotice();
       updateNowPlayingUI();
 
@@ -843,6 +869,7 @@
         dom.localMediaStage.hidden = true;
         dom.localTransportPanel.hidden = true;
         dom.playerPlaceholder.classList.remove('hidden');
+        setGuideTrack(null);
         updateNowPlayingUI();
         updateMobileBgmNotice();
       }
@@ -889,6 +916,12 @@
       const subEl = document.createElement('div');
       subEl.className = 'song-sub';
       subEl.textContent = `${durText} • ${sizeMb} MB`;
+      if (track.hasPitchTrack) {
+        const guideTag = document.createElement('span');
+        guideTag.className = 'guide-ready-tag';
+        guideTag.textContent = '🎯 お手本あり';
+        subEl.appendChild(guideTag);
+      }
 
       info.appendChild(titleEl);
       info.appendChild(subEl);
@@ -903,6 +936,24 @@
       playButton.addEventListener('click', () => loadLocalTrack(track.id));
       actions.appendChild(playButton);
 
+      const analyzeBtn = document.createElement('button');
+      analyzeBtn.type = 'button';
+      analyzeBtn.className = 'btn btn-xs btn-secondary';
+      analyzeBtn.dataset.analyzeId = track.id;
+      if (state.analyzingTrackId === track.id) {
+        analyzeBtn.textContent = `解析中 ${state.analyzeProgress}%`;
+        analyzeBtn.disabled = true;
+      } else {
+        analyzeBtn.textContent = track.hasPitchTrack ? '🎯 再解析' : '🎯 お手本解析';
+        analyzeBtn.disabled = Boolean(state.analyzingTrackId);
+        analyzeBtn.title = 'ボーカル帯域を抽出して音程を事前解析し、お手本音程バーを生成します';
+      }
+      analyzeBtn.addEventListener('click', () => {
+        if (track.hasPitchTrack && !window.confirm('解析済みのお手本データを上書きして再解析しますか？')) return;
+        analyzeTrackPitch(track.id);
+      });
+      actions.appendChild(analyzeBtn);
+
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn btn-xs btn-danger-outline';
@@ -915,6 +966,359 @@
       item.appendChild(actions);
       dom.localTracksList.appendChild(item);
     });
+  }
+
+  /* =========================================================================
+   * Phase 4: Pre-analysis of Guide Pitch (お手本音程) & Guide State
+   * ========================================================================= */
+  function decodeAudioDataCompat(ctx, arrayBuf) {
+    return new Promise((resolve, reject) => {
+      // Safari(旧版)はコールバック形式のみ対応のため両対応
+      const p = ctx.decodeAudioData(arrayBuf, resolve, reject);
+      if (p && typeof p.then === 'function') p.then(resolve, reject);
+    });
+  }
+
+  function createOfflineCtx(channels, length, sampleRate) {
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!OfflineCtx) throw new Error('このブラウザは OfflineAudioContext に対応していません');
+    return new OfflineCtx(channels, Math.max(1, length), sampleRate);
+  }
+
+  function renderOfflineCompat(offline) {
+    return new Promise((resolve, reject) => {
+      offline.oncomplete = (e) => resolve(e.renderedBuffer);
+      const p = offline.startRendering();
+      if (p && typeof p.then === 'function') p.then(resolve, reject);
+    });
+  }
+
+  /**
+   * 音源Blob → (L+R)*0.5 モノラル化 → 120Hz〜1200Hz バンドパス → 16kHz(不可なら22.05kHz)
+   * へダウンサンプリングした Float32Array を返す。
+   */
+  async function prepareVocalBandSamples(blob) {
+    const arrayBuf = await blob.arrayBuffer();
+    const decodeCtx = createOfflineCtx(1, 1, 44100);
+    let decoded;
+    try {
+      decoded = await decodeAudioDataCompat(decodeCtx, arrayBuf);
+    } catch (err) {
+      throw new Error('音声データをデコードできませんでした（未対応の形式の可能性があります）');
+    }
+
+    let lastErr = null;
+    for (const targetRate of GUIDE_ANALYSIS_RATES) {
+      try {
+        const length = Math.ceil(decoded.duration * targetRate);
+        const offline = createOfflineCtx(1, length, targetRate);
+
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+
+        // ステレオ→モノラル (speakers ダウンミックス = (L+R)*0.5)
+        const monoSum = offline.createGain();
+        monoSum.channelCount = 1;
+        monoSum.channelCountMode = 'explicit';
+        monoSum.channelInterpretation = 'speakers';
+
+        // ボーカル帯域 120Hz〜1200Hz（各2段で 24dB/oct）
+        const chain = [
+          ['highpass', 120],
+          ['highpass', 120],
+          ['lowpass', 1200],
+          ['lowpass', 1200],
+        ].map(([type, freq]) => {
+          const f = offline.createBiquadFilter();
+          f.type = type;
+          f.frequency.value = freq;
+          f.Q.value = 0.707;
+          return f;
+        });
+
+        src.connect(monoSum);
+        let node = monoSum;
+        chain.forEach((f) => {
+          node.connect(f);
+          node = f;
+        });
+        node.connect(offline.destination);
+        src.start(0);
+
+        const rendered = await renderOfflineCompat(offline);
+        const samples = new Float32Array(rendered.getChannelData(0));
+
+        // ラウドネス正規化（Worker 側の無音ゲート閾値を曲の音量に依存させない）
+        let sumSq = 0;
+        for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+        const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
+        if (rms > 1e-6) {
+          const gain = Math.min(30, 0.1 / rms);
+          for (let i = 0; i < samples.length; i++) samples[i] *= gain;
+        }
+
+        return { samples, sampleRate: targetRate, duration: decoded.duration };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('ダウンサンプリングに失敗しました');
+  }
+
+  function runPitchWorker(samples, sampleRate, onProgress) {
+    return new Promise((resolve, reject) => {
+      let worker;
+      try {
+        worker = new Worker('./pitchWorker.js');
+      } catch (err) {
+        reject(new Error('解析Workerを起動できません（file:// では動作しません。http(s) で開いてください）'));
+        return;
+      }
+      worker.onmessage = (e) => {
+        const msg = e.data || {};
+        if (msg.type === 'progress') {
+          onProgress(msg.percent);
+        } else if (msg.type === 'done') {
+          worker.terminate();
+          resolve(msg.pitchTrack);
+        } else if (msg.type === 'error') {
+          worker.terminate();
+          reject(new Error(msg.message || '解析Workerエラー'));
+        }
+      };
+      worker.onerror = (err) => {
+        worker.terminate();
+        reject(new Error(err.message || '解析Workerの読込に失敗しました'));
+      };
+      worker.postMessage({ samples, sampleRate, dt: GUIDE_DT }, [samples.buffer]);
+    });
+  }
+
+  function setAnalyzeProgress(trackId, percent) {
+    state.analyzeProgress = percent;
+    if (!dom.localTracksList) return;
+    const btn = dom.localTracksList.querySelector(`[data-analyze-id="${trackId}"]`);
+    if (btn) btn.textContent = `解析中 ${percent}%`;
+    if (state.currentLocalTrack && state.currentLocalTrack.id === trackId && !state.guideTrack) {
+      setGuideScoreBadge(`🎯 お手本解析中 ${percent}%`);
+    }
+  }
+
+  async function analyzeTrackPitch(trackId) {
+    if (state.analyzingTrackId) {
+      showToast('別の曲を解析中です。完了までお待ちください。', 'info');
+      return;
+    }
+    state.analyzingTrackId = trackId;
+    state.analyzeProgress = 0;
+    renderLocalTracks();
+
+    try {
+      const record = await dbGetTrackById(trackId);
+      if (!record || !record.blob) throw new Error('音源データが見つかりませんでした');
+
+      showToast(`「${record.title}」のお手本音程を解析しています…`, 'info');
+      setAnalyzeProgress(trackId, 2);
+      const { samples, sampleRate } = await prepareVocalBandSamples(record.blob);
+      setAnalyzeProgress(trackId, 15);
+
+      const pitchTrack = await runPitchWorker(samples, sampleRate, (pct) => {
+        setAnalyzeProgress(trackId, 15 + Math.round(pct * 0.84));
+      });
+
+      const voiced = pitchTrack.frames.filter((v) => v !== null).length;
+      if (voiced === 0) throw new Error('有声音が検出されませんでした');
+
+      // 解析中に削除された可能性もあるため最新レコードへ書き込み
+      const latest = await dbGetTrackById(trackId);
+      if (!latest) throw new Error('解析中に音源が削除されました');
+      latest.pitchTrack = pitchTrack;
+      latest.pitchAnalyzedAt = new Date().toISOString();
+      await dbPutTrack(latest);
+
+      if (state.currentLocalTrack && state.currentLocalTrack.id === trackId) {
+        setGuideTrack(pitchTrack);
+      }
+      showToast(`お手本音程の解析が完了しました（有声 ${Math.round((voiced / pitchTrack.frames.length) * 100)}%）`, 'success');
+    } catch (err) {
+      console.error('analyzeTrackPitch error:', err);
+      showToast(`解析エラー: ${err.message}`, 'error');
+      if (state.currentLocalTrack && state.currentLocalTrack.id === trackId && !state.guideTrack) {
+        setGuideScoreBadge('');
+      }
+    } finally {
+      state.analyzingTrackId = null;
+      state.analyzeProgress = 0;
+      await refreshLocalTracksList();
+    }
+  }
+
+  /** フレーム列 → 同一音程の連続区間（DAM/JOYSOUND風バー）へ変換 */
+  function buildGuideSegments(track) {
+    const segments = [];
+    if (!track || !Array.isArray(track.frames)) return segments;
+    const dt = Number(track.dt) || GUIDE_DT;
+    const frames = track.frames;
+    const MAX_GAP = 1; // 1フレームの欠落は同一ノートとして連結
+    const MIN_FRAMES = 3; // 120ms未満の断片は捨てる
+
+    let cur = null;
+    const close = () => {
+      if (cur && cur.n >= MIN_FRAMES) {
+        segments.push({
+          start: cur.startIdx * dt,
+          end: (cur.endIdx + 1) * dt,
+          midi: Math.round(cur.sum / cur.n),
+        });
+      }
+      cur = null;
+    };
+
+    for (let i = 0; i < frames.length; i++) {
+      const v = frames[i];
+      if (v === null || v === undefined) {
+        if (cur && i - cur.endIdx > MAX_GAP) close();
+        continue;
+      }
+      const near = cur && i - cur.endIdx <= MAX_GAP + 1;
+      const avg = cur ? cur.sum / cur.n : 0;
+      if (near && (Math.round(v) === cur.note || Math.abs(v - avg) < 0.6)) {
+        cur.endIdx = i;
+        cur.sum += v;
+        cur.n += 1;
+      } else {
+        close();
+        cur = { note: Math.round(v), startIdx: i, endIdx: i, sum: v, n: 1 };
+      }
+    }
+    close();
+    return segments;
+  }
+
+  /** お手本の音域に合わせて表示レンジを決定（最低2オクターブ幅） */
+  function computeGuideRange(segments) {
+    if (!segments.length) return { min: MIN_MIDI, max: MAX_MIDI };
+    const notes = segments.map((s) => s.midi).sort((a, b) => a - b);
+    const lo = notes[Math.floor(notes.length * 0.03)];
+    const hi = notes[Math.min(notes.length - 1, Math.floor(notes.length * 0.97))];
+    let min = lo - 4;
+    let max = hi + 4;
+    const minSpan = 24;
+    if (max - min < minSpan) {
+      const mid = (min + max) / 2;
+      min = Math.round(mid - minSpan / 2);
+      max = min + minSpan;
+    }
+    return { min: Math.max(36, min), max: Math.min(96, max) };
+  }
+
+  function isGuideActive() {
+    return Boolean(
+      state.playerMode === 'local' &&
+        state.currentLocalTrack &&
+        state.guideTrack &&
+        state.guideSegments.length > 0
+    );
+  }
+
+  function getGuideMidiAt(t) {
+    const track = state.guideTrack;
+    if (!track) return null;
+    const idx = Math.floor(t / (track.dt || GUIDE_DT));
+    const v = track.frames[idx];
+    return v === undefined ? null : v;
+  }
+
+  function resetGuideScore() {
+    state.guideScore = { hits: 0, total: 0 };
+    state.userTimeline = [];
+    state.guideCurrentHit = false;
+    updateGuideScoreUI(true);
+  }
+
+  function setGuideTrack(track) {
+    state.guideTrack = track && Array.isArray(track.frames) ? track : null;
+    state.guideSegments = buildGuideSegments(state.guideTrack);
+    state.guideRange = computeGuideRange(state.guideSegments);
+    resetGuideScore();
+    updatePitchOverlay();
+    drawPitchCanvas();
+    ensureGuideRenderLoop();
+  }
+
+  function setGuideScoreBadge(text) {
+    if (!dom.guideScoreBadge) return;
+    if (text === state.guideScoreText) return;
+    state.guideScoreText = text;
+    dom.guideScoreBadge.textContent = text;
+    dom.guideScoreBadge.hidden = !text;
+  }
+
+  function updateGuideScoreUI(force = false) {
+    if (!isGuideActive()) {
+      if (force && !state.analyzingTrackId) setGuideScoreBadge('');
+      return;
+    }
+    const { hits, total } = state.guideScore;
+    if (!state.micActive || total < 10) {
+      setGuideScoreBadge(state.micActive ? '🎯 判定中…' : '🎯 お手本表示中');
+      return;
+    }
+    setGuideScoreBadge(`🎯 ${Math.round((hits / total) * 100)}点`);
+  }
+
+  /** マイク解析ループから毎フレーム呼ばれ、再生時刻に紐付けて自分の声を記録＆判定 */
+  function recordGuideSample(midi) {
+    if (!isGuideActive()) {
+      state.guideLiveMidi = null;
+      return;
+    }
+    const media = dom.localMediaEl;
+    const t = media.currentTime || 0;
+    const tl = state.userTimeline;
+    if (tl.length && t < tl[tl.length - 1].t - 0.05) tl.length = 0; // 巻き戻し検出
+
+    const guideMidi = getGuideMidiAt(t);
+    let displayMidi = midi;
+    let hit = false;
+    if (midi !== null && guideMidi !== null) {
+      // オクターブ違い(男女キー差)はお手本のオクターブへ寄せて判定・表示
+      const octaveShift = Math.round((midi - guideMidi) / 12) * 12;
+      displayMidi = midi - octaveShift;
+      hit = Math.abs(displayMidi - guideMidi) <= GUIDE_HIT_TOLERANCE;
+    }
+    state.guideLiveMidi = displayMidi;
+    state.guideCurrentHit = hit;
+
+    if (!media.paused) {
+      if (guideMidi !== null) {
+        state.guideScore.total += 1;
+        if (hit) state.guideScore.hits += 1;
+      }
+      tl.push({ t, midi: displayMidi, hit });
+      const pastLimit = t - 8;
+      while (tl.length && tl[0].t < pastLimit) tl.shift();
+    }
+    updateGuideScoreUI();
+  }
+
+  function updatePitchOverlay() {
+    if (!dom.pitchOverlay) return;
+    dom.pitchOverlay.classList.toggle('hidden', state.micActive || isGuideActive());
+  }
+
+  /** マイクOFFでもお手本バーを再生に合わせて流すための描画ループ */
+  function ensureGuideRenderLoop() {
+    if (state.guideRafId || state.micActive) return;
+    const tick = () => {
+      state.guideRafId = null;
+      if (state.micActive) return; // マイクループが描画を担当
+      drawPitchCanvas();
+      if (isGuideActive() && !dom.localMediaEl.paused) {
+        state.guideRafId = requestAnimationFrame(tick);
+      }
+    };
+    state.guideRafId = requestAnimationFrame(tick);
   }
 
   /* =========================================================================
@@ -1283,10 +1687,6 @@
       applyReverbLevel(state.reverbLevel);
       applyReverbDecay(state.reverbDecay);
       applyMonitorMode(state.monitorMode);
-
-    if (['original', 'offVocal', 'vocalFocus'].includes(prefs.vocalMode)) {
-      applyVocalMode(prefs.vocalMode);
-    }
       applyMicVolume(state.micVolume);
 
       updateMicUI(true);
@@ -1361,11 +1761,15 @@
     state.micActive = false;
     state.smoothedMidi = null;
     state.pitchHistory.fill(null);
+    state.guideLiveMidi = null;
+    state.guideCurrentHit = false;
 
     updateMicUI(false);
     updateLatencyBadge();
     resetPitchDisplay();
+    updateGuideScoreUI();
     drawPitchCanvas();
+    ensureGuideRenderLoop();
   }
 
   function clearActiveVoiceNodes() {
@@ -1766,7 +2170,7 @@
     dom.micStatusBadge.classList.toggle('status-off', !isOn);
     dom.micStatusBadge.textContent = isOn ? 'マイク ON' : 'マイク OFF';
 
-    dom.pitchOverlay.classList.toggle('hidden', isOn);
+    updatePitchOverlay();
 
     dom.recToggleBtn.disabled = !isOn;
     if (!isOn) {
@@ -1953,6 +2357,7 @@
         state.pitchHistory.shift();
       }
 
+      recordGuideSample(state.smoothedMidi);
       drawPitchCanvas();
       state.pitchRafId = requestAnimationFrame(tick);
     };
@@ -1981,6 +2386,7 @@
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.width / dpr;
     const h = canvas.height / dpr;
+    const guideMode = isGuideActive();
 
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -1990,23 +2396,29 @@
     ctx.fillRect(0, 0, w, h);
 
     const gutterLeft = 40;
-    const playheadX = w - 26;
+    const rightPad = guideMode ? 8 : 26;
+    const playheadX = guideMode
+      ? gutterLeft + (w - gutterLeft - rightPad) * GUIDE_PLAYHEAD_RATIO
+      : w - rightPad;
     const plotWidth = Math.max(40, playheadX - gutterLeft);
     const padY = 14;
     const plotHeight = Math.max(40, h - padY * 2);
 
+    const rangeMin = guideMode ? state.guideRange.min : MIN_MIDI;
+    const rangeMax = guideMode ? state.guideRange.max : MAX_MIDI;
     const midiToY = (midi) => {
-      const clamped = Math.max(MIN_MIDI, Math.min(MAX_MIDI, midi));
-      const norm = (clamped - MIN_MIDI) / (MAX_MIDI - MIN_MIDI);
+      const clamped = Math.max(rangeMin, Math.min(rangeMax, midi));
+      const norm = (clamped - rangeMin) / (rangeMax - rangeMin);
       return padY + plotHeight * (1 - norm);
     };
 
-    // Horizontal note guide lines (C3..C6)
+    // Horizontal note guide lines
     ctx.font = '11px Inter, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
 
-    for (let m = MIN_MIDI; m <= MAX_MIDI; m += 2) {
+    const gridStart = rangeMin % 2 === 0 ? rangeMin : rangeMin + 1;
+    for (let m = gridStart; m <= rangeMax; m += 2) {
       const y = midiToY(m);
       const isOctaveC = m % 12 === 0;
 
@@ -2034,6 +2446,12 @@
     ctx.moveTo(playheadX, 0);
     ctx.lineTo(playheadX, h);
     ctx.stroke();
+
+    if (guideMode) {
+      drawGuideLayer(ctx, { w, h, gutterLeft, rightPad, playheadX, plotHeight, rangeMin, rangeMax, midiToY });
+      ctx.restore();
+      return;
+    }
 
     // Pitch bar trajectory
     const len = state.pitchHistory.length;
@@ -2096,6 +2514,122 @@
       ctx.beginPath();
       ctx.arc(playheadX, cy, 5.5, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function fillRoundRect(ctx, x, y, width, height, radius) {
+    const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + width - r, y);
+    ctx.arcTo(x + width, y, x + width, y + r, r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.arcTo(x + width, y + height, x + width - r, y + height, r);
+    ctx.lineTo(x + r, y + height);
+    ctx.arcTo(x, y + height, x, y + height - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+  }
+
+  /** お手本音程バー（過去〜未来）＋ 再生時刻に紐付いた自分の声の軌跡 */
+  function drawGuideLayer(ctx, geo) {
+    const { w, gutterLeft, rightPad, playheadX, plotHeight, rangeMin, rangeMax, midiToY } = geo;
+    const tNow = dom.localMediaEl.currentTime || 0;
+    const pxPerSec = (w - rightPad - playheadX) / GUIDE_FUTURE_SEC;
+    const pastSec = (playheadX - gutterLeft) / pxPerSec;
+    const tStart = tNow - pastSec;
+    const tEnd = tNow + GUIDE_FUTURE_SEC;
+    const timeToX = (t) => playheadX + (t - tNow) * pxPerSec;
+    const semitonePx = plotHeight / Math.max(1, rangeMax - rangeMin);
+    const barH = Math.max(6, Math.min(14, semitonePx * 1.15));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(gutterLeft, 0, w - gutterLeft, geo.h);
+    ctx.clip();
+
+    // --- Guide bars ---
+    const segs = state.guideSegments;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (s.end < tStart) continue;
+      if (s.start > tEnd) break;
+
+      const x1 = Math.max(gutterLeft, timeToX(s.start));
+      const x2 = timeToX(s.end);
+      const y = midiToY(s.midi) - barH / 2;
+      const isCurrent = s.start <= tNow && s.end >= tNow;
+      const isPast = s.end < tNow;
+
+      ctx.shadowBlur = 0;
+      if (isCurrent) {
+        ctx.fillStyle = state.guideCurrentHit ? 'rgba(255, 214, 10, 0.55)' : 'rgba(255, 255, 255, 0.32)';
+        ctx.strokeStyle = state.guideCurrentHit ? '#ffd60a' : 'rgba(255, 255, 255, 0.85)';
+        if (state.guideCurrentHit) {
+          ctx.shadowColor = '#ffd60a';
+          ctx.shadowBlur = 16;
+        }
+      } else if (isPast) {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+      } else {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.strokeStyle = 'rgba(0, 229, 255, 0.6)';
+      }
+      ctx.lineWidth = 1.2;
+      fillRoundRect(ctx, x1, y, Math.max(2, x2 - x1), barH, barH / 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+
+    // --- User trajectory (再生時刻ベース: ヒット区間は金色) ---
+    const tl = state.userTimeline;
+    const normalPath = new Path2D();
+    const hitPath = new Path2D();
+    for (let i = 1; i < tl.length; i++) {
+      const a = tl[i - 1];
+      const b = tl[i];
+      if (a.midi === null || b.midi === null) continue;
+      if (b.t < tStart || a.t > tNow + 0.05) continue;
+      if (b.t - a.t > 0.25 || Math.abs(b.midi - a.midi) > 4.5) continue;
+      const path = b.hit ? hitPath : normalPath;
+      path.moveTo(timeToX(a.t), midiToY(a.midi));
+      path.lineTo(timeToX(b.t), midiToY(b.midi));
+    }
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.9)';
+    ctx.shadowColor = 'rgba(0, 229, 255, 0.55)';
+    ctx.shadowBlur = 8;
+    ctx.stroke(normalPath);
+    ctx.strokeStyle = '#ffd60a';
+    ctx.shadowColor = 'rgba(255, 214, 10, 0.8)';
+    ctx.shadowBlur = 12;
+    ctx.stroke(hitPath);
+
+    // --- Current pitch cursor at playhead ---
+    if (state.micActive && state.guideLiveMidi !== null) {
+      const cy = midiToY(state.guideLiveMidi);
+      const hit = state.guideCurrentHit;
+      ctx.shadowColor = hit ? '#ffd60a' : '#ff2e93';
+      ctx.shadowBlur = hit ? 22 : 14;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(playheadX, cy, hit ? 7 : 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (hit) {
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(255, 214, 10, 0.7)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(playheadX, cy, 12, 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
 
     ctx.restore();
@@ -2484,10 +3018,7 @@
       dom.lowLatencyToggle.checked = state.lowLatencyMode;
       dom.noiseGateToggle.checked = state.noiseGateEnabled;
       applyMonitorMode(state.monitorMode);
-
-    if (['original', 'offVocal', 'vocalFocus'].includes(prefs.vocalMode)) {
-      applyVocalMode(prefs.vocalMode);
-    }
+      applyVocalMode(state.vocalMode);
       return;
     }
     if (prefs.prefsVersion >= 2 && typeof prefs.lowLatencyMode === 'boolean') {
@@ -2755,6 +3286,7 @@
       if (state.playerMode === 'local') {
         ensureBgmAudioGraph();
         dom.localMediaEl.currentTime = 0;
+        resetGuideScore();
         dom.localMediaEl.play().catch(() => {});
       } else if (state.ytPlayer && typeof state.ytPlayer.seekTo === 'function') {
         state.ytPlayer.seekTo(0, true);
@@ -2771,6 +3303,18 @@
         dom.localSeekSlider.value = String(Math.round((cur / dur) * 1000));
       }
       dom.localTimeDisplay.textContent = `${formatMediaTime(cur)} / ${formatMediaTime(dur)}`;
+    });
+
+    // Guide pitch bar rendering hooks
+    dom.localMediaEl.addEventListener('play', () => {
+      if (dom.localMediaEl.currentTime < 0.3) resetGuideScore();
+      ensureGuideRenderLoop();
+    });
+    ['pause', 'seeked', 'ended'].forEach((evt) => {
+      dom.localMediaEl.addEventListener(evt, () => {
+        if (evt === 'seeked') state.userTimeline = [];
+        if (!state.micActive) drawPitchCanvas();
+      });
     });
 
     dom.localSeekSlider.addEventListener('input', () => {
